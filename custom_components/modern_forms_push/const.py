@@ -1,0 +1,33 @@
+"""Constants for the Modern Forms Push integration."""
+
+DOMAIN = "modern_forms_push"
+
+OPT_ON = "on"
+OPT_SPEED = "speed"
+OPT_BRIGHTNESS = "brightness"
+OPT_WIND = "wind"
+OPT_COLOR_TEMP_KELVIN = "color_temp_kelvin"
+
+CLEAR_TIMER = 0
+
+CONF_DEVICES = "devices"
+CONF_CLIENT_ID = "client_id"
+CONF_DEVICE_NAME = "name"
+
+CONF_CLIENT_SECRET = "client_secret"
+CONF_REFRESH_TOKEN = "refresh_token"
+CONF_COGNITO_USERNAME = "cognito_username"
+
+CONF_LOCAL_POLL_INTERVAL = "local_poll_interval"
+CONF_MQTT_HEARTBEAT_INTERVAL = "mqtt_heartbeat_interval"
+CONF_ENABLE_LOCAL_RECONCILE = "enable_local_reconcile"
+CONF_SYNC_CLOUD_DEVICES = "sync_cloud_devices"
+
+DEFAULT_LOCAL_POLL_INTERVAL = 5
+DEFAULT_MQTT_HEARTBEAT_INTERVAL = 60
+DEFAULT_CLOUD_POLL_INTERVAL = 60
+DEFAULT_CLOUD_FALLBACK_POLL_INTERVAL = 15
+DEFAULT_ENABLE_LOCAL_RECONCILE = True
+DEFAULT_RECONCILE_DEBOUNCE_SECONDS = 0.25
+DEFAULT_LOCAL_COMMAND_COOLDOWN_SECONDS = 1.0
+DEFAULT_ZEROCONF_SCAN_SECONDS = 2.0

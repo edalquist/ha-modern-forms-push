@@ -1,0 +1,27 @@
+{
+  "domain": "modern_forms_push",
+  "name": "Modern Forms Push",
+  "version": "0.1.0",
+  "categories": ["climate.fans_ventilation", "lighting.bulbs_lamps"],
+  "codeowners": [],
+  "config_flow": true,
+  "connectivity": ["network"],
+  "documentation": "https://github.com/edalquist/ha-modern-forms-push",
+  "iot_class": "cloud_push",
+  "loggers": ["aiomodernforms", "aiomodernforms_cloud"],
+  "requirements": [
+    "aiomodernforms==0.3.2",
+    "aiomodernforms-cloud==0.1.0",
+    "paho-mqtt>=2.1"
+  ],
+  "zeroconf": [
+    {
+      "name": "wac*",
+      "type": "_easylink._tcp.local."
+    },
+    {
+      "name": "mf_fan*",
+      "type": "_easylink._tcp.local."
+    }
+  ]
+}
