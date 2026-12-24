@@ -1,7 +1,6 @@
 {
   "domain": "modern_forms_push",
   "name": "Modern Forms Push",
-  "version": "0.1.0",
   "categories": ["climate.fans_ventilation", "lighting.bulbs_lamps"],
   "codeowners": ["@edalquist"],
   "config_flow": true,
@@ -16,6 +15,7 @@
     "aiomodernforms-cloud==0.1.0",
     "paho-mqtt>=2.1"
   ],
+  "version": "0.1.0",
   "zeroconf": [
     {
       "name": "wac*",

@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 0 * * 0"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install test environment
+        run: |
+          uv venv --python 3.13
+          uv pip install --python 3.13 "aiomodernforms==0.3.2" "paho-mqtt>=2.1" "pytest>=8.0" "pytest-asyncio>=0.24"
+          uv pip install --python 3.13 "aiomodernforms-cloud==0.1.0" || \
+            uv pip install --python 3.13 "git+https://github.com/edalquist/aiomodernforms-cloud.git@main"
+      - name: Run tests
+        run: .venv/bin/pytest -v
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hacs/action@main
+        with:
+          category: integration

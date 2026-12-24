@@ -24,13 +24,20 @@ targeting **Home Assistant `2026.12.0+`** (tested on `2026.12.3`) that combines:
 
 ## Setup in Home Assistant
 
-1. Copy `custom_components/modern_forms_push` into your Home Assistant `<config>/custom_components/` directory (or add via HACS as a custom repository).
-2. Restart Home Assistant.
-3. Add **Modern Forms Push** under **Settings → Devices & Services**:
-   - Sign in once with your Modern Forms **email** and **password** — all fans on your account are discovered automatically.
-   - Review or enter each fan's local IP address (or leave blank to use cloud push/shadow until you add IPs later in **Configure**).
+### Install via HACS (Recommended)
 
-> **Note:** Until `aiomodernforms-cloud` is published to PyPI, ensure it is installed in your HA Python environment or update `manifest.json` `requirements` to point at a tagged Git URL (`git+https://github.com/<you>/aiomodernforms-cloud.git@v0.1.0#aiomodernforms-cloud==0.1.0`).
+1. In Home Assistant, open **HACS → ⋮ → Custom repositories**.
+2. Add `https://github.com/edalquist/ha-modern-forms-push` with category **Integration**.
+3. Find **Modern Forms Push** in HACS, click **Download**, and restart Home Assistant.
+4. Go to **Settings → Devices & Services → Add Integration → Modern Forms Push**:
+   - Sign in once with your Modern Forms **email** and **password** — all fans on your account are discovered automatically.
+   - Review or confirm each fan's local IP address (Zeroconf auto-fills them when mDNS is available on the HA host network).
+
+### Manual Install
+
+Copy `custom_components/modern_forms_push` into your Home Assistant `<config>/custom_components/` directory, restart Home Assistant, and follow step 4 above.
+
+> **Note:** Until `aiomodernforms-cloud` is published to PyPI, ensure it is installed in your HA Python environment or update `manifest.json` `requirements` to point at a tagged Git URL (`git+https://github.com/edalquist/aiomodernforms-cloud.git@v0.1.0#aiomodernforms-cloud==0.1.0`).
 
 ## Running Tests
 

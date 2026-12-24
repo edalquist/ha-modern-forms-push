@@ -18,10 +18,14 @@ def test_manifest_and_hacs_json() -> None:
     assert manifest["config_flow"] is True
     assert manifest["iot_class"] == "cloud_push"
     assert "zeroconf" in manifest["dependencies"]
-    assert manifest["codeowners"]
-    assert manifest["issue_tracker"].startswith("https://")
+    assert manifest["codeowners"] == ["@edalquist"]
+    assert manifest["documentation"] == "https://github.com/edalquist/ha-modern-forms-push"
+    assert manifest["issue_tracker"] == "https://github.com/edalquist/ha-modern-forms-push/issues"
     assert "aiomodernforms==0.3.2" in manifest["requirements"]
     assert "aiomodernforms-cloud==0.1.0" in manifest["requirements"]
+    keys = list(manifest.keys())
+    assert keys[:2] == ["domain", "name"]
+    assert keys[2:] == sorted(keys[2:])
     assert hacs["homeassistant"] == "2026.12.0"
     assert isinstance(icons, dict)
 
