@@ -563,11 +563,44 @@ def _install_ha_stubs() -> None:
     comp_zeroconf.async_get_async_instance = _default_async_get_zc  # type: ignore[attr-defined]
 
     # Helpers
+    class DeviceEntryType(StrEnum):
+        SERVICE = "service"
+
+    class DeviceEntry:
+        def __init__(self, device_id: str, **kwargs: Any) -> None:
+            self.id = device_id
+            self.kwargs = kwargs
+
+    class FakeDeviceRegistry:
+        def __init__(self) -> None:
+            self.devices: dict[str, DeviceEntry] = {}
+            self._counter = 0
+
+        def async_get_or_create(self, **kwargs: Any) -> DeviceEntry:
+            if "via_device" in kwargs:
+                raise DeprecationWarning("via_device is deprecated; use via_device_id")
+            identifiers = frozenset(kwargs.get("identifiers") or ())
+            for existing in self.devices.values():
+                if frozenset(existing.kwargs.get("identifiers") or ()) == identifiers:
+                    return existing
+            self._counter += 1
+            device_id = f"dev-{self._counter}"
+            entry = DeviceEntry(device_id, **kwargs)
+            self.devices[device_id] = entry
+            return entry
+
+    def _async_get_device_registry(hass: Any) -> FakeDeviceRegistry:
+        if not hasattr(hass, "_device_registry"):
+            hass._device_registry = FakeDeviceRegistry()
+        return hass._device_registry
+
     class DeviceInfo(dict):
         pass
 
     device_registry.CONNECTION_NETWORK_MAC = "mac"  # type: ignore[attr-defined]
+    device_registry.DeviceEntryType = DeviceEntryType  # type: ignore[attr-defined]
     device_registry.DeviceInfo = DeviceInfo  # type: ignore[attr-defined]
+    device_registry.async_get = _async_get_device_registry  # type: ignore[attr-defined]
     config_validation.config_entry_only_config_schema = lambda domain: domain  # type: ignore[attr-defined]
     entity_platform.AddConfigEntryEntitiesCallback = Callable[..., Any]  # type: ignore[attr-defined]
     typing_helper.ConfigType = dict[str, Any]  # type: ignore[attr-defined]
@@ -763,6 +796,7 @@ def _install_ha_stubs() -> None:
     ha.helpers = helpers  # type: ignore[attr-defined]
     ha.util = util  # type: ignore[attr-defined]
     helpers.config_validation = config_validation  # type: ignore[attr-defined]
+    helpers.device_registry = device_registry  # type: ignore[attr-defined]
     helpers.service = service_helper  # type: ignore[attr-defined]
     util.dt = dt_util  # type: ignore[attr-defined]
     util.ssl = ssl_mod  # type: ignore[attr-defined]

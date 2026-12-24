@@ -77,6 +77,7 @@ async def async_setup_entry(
     entry.async_on_unload(entry.add_update_listener(_async_update_options))
 
     try:
+        hub.register_hub_device()
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         await hub.async_start()
     except BaseException:

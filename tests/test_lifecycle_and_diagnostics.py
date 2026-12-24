@@ -140,6 +140,7 @@ async def test_setup_and_unload_entry_returns_true_and_no_reload_on_token_persis
 
     assert await async_setup_entry(hass, entry) is True
     hub: ModernFormsHub = entry.runtime_data
+    assert hub.hub_device_id == "dev-1"
     assert hass.config_entries.forwarded == [("hub-1", PLATFORMS)]
     assert hub._push.started is True  # type: ignore[attr-defined]
 

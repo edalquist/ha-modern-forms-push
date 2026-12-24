@@ -26,6 +26,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_MAC
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import ssl as ssl_util
 
@@ -35,6 +36,7 @@ from .const import (
     CONF_DEVICE_NAME,
     CONF_DEVICES,
     CONF_REFRESH_TOKEN,
+    DOMAIN,
 )
 from .coordinator import ModernFormsDataUpdateCoordinator
 from .shadow_merge import shadow_to_device
@@ -83,6 +85,7 @@ class ModernFormsHub:
         self._stopping = False
         self._reload_scheduled = False
         self._reload_snapshot = self._extract_reload_snapshot(entry)
+        self.hub_device_id: str | None = None
 
         self._unsub_conn = self._push.register_connection_listener(
             self._on_connection_change
@@ -374,6 +377,21 @@ class ModernFormsHub:
             new_data[CONF_REFRESH_TOKEN] = self._refresh_token
             new_data[CONF_COGNITO_USERNAME] = self._cognito_username
             self.hass.config_entries.async_update_entry(self.entry, data=new_data)
+
+    @callback
+    def register_hub_device(self) -> str:
+        """Register the shared Hub device in HA's device registry."""
+        dev_reg = dr.async_get(self.hass)
+        hub_device = dev_reg.async_get_or_create(
+            config_entry_id=self.entry.entry_id,
+            identifiers={(DOMAIN, self.entry.entry_id)},
+            name="Modern Forms Hub",
+            manufacturer="Modern Forms",
+            model="AWS IoT Core MQTT-over-WSS",
+            entry_type=dr.DeviceEntryType.SERVICE,
+        )
+        self.hub_device_id = hub_device.id
+        return hub_device.id
 
     async def async_start(self) -> None:
         """Start the shared MQTT push supervisor task."""

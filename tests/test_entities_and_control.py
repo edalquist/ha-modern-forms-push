@@ -509,3 +509,9 @@ async def test_switch_number_button_platforms_and_entity_helpers() -> None:
 
     # MF-34: enabled_default parameter removed
     assert "enabled_default" not in inspect.signature(ModernFormsDeviceEntity.__init__).parameters
+
+    # HA 2026.12+: DeviceInfo must use via_device_id (not deprecated via_device)
+    hub.register_hub_device()
+    dev_info = switches[0].device_info
+    assert dev_info["via_device_id"] == hub.hub_device_id
+    assert "via_device" not in dev_info

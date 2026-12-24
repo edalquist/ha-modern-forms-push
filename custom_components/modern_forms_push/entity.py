@@ -64,5 +64,5 @@ class ModernFormsDeviceEntity(CoordinatorEntity[ModernFormsDataUpdateCoordinator
             manufacturer="Modern Forms",
             model=info.fan_type or "Modern Forms Fan",
             sw_version=sw_version,
-            via_device=(DOMAIN, self._entry_id),
+            via_device_id=self.coordinator.hub.hub_device_id,
         )
