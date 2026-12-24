@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parent.parent
 COMP = ROOT / "custom_components" / "modern_forms_push"

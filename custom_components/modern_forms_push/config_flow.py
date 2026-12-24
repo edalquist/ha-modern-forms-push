@@ -16,10 +16,6 @@ from aiomodernforms_cloud import (
     ModernFormsCloudClient,
     ModernFormsCloudError,
 )
-import probatio
-from zeroconf import IPVersion, ServiceStateChange
-from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo
-
 from homeassistant.components.zeroconf import async_get_async_instance
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -31,6 +27,9 @@ from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_MAC, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
+import probatio
+from zeroconf import IPVersion, ServiceStateChange
+from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo
 
 from .const import (
     CONF_CLIENT_ID,
@@ -208,7 +207,7 @@ def _device_field_key(client_id: str, name: str) -> str:
     return client_id
 
 
-class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
+class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
     """One-time Hub setup discovering all fans on a Modern Forms account."""
 
     VERSION = 1
@@ -399,7 +398,7 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
                     (info.get(CONF_MAC) or "").replace(":", "").replace("-", "").upper()
                 )
                 matched = (
-                    (mac_clean and (mac_clean == cid_suffix or mac_clean == info_mac))
+                    (mac_clean and mac_clean in (cid_suffix, info_mac))
                     or (name_suffix and cid_suffix.endswith(name_suffix))
                 )
                 if matched:

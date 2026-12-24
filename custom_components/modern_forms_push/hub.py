@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import contextlib
 import copy
 import logging
 import re
@@ -22,7 +23,6 @@ from aiomodernforms_cloud import (
     ShadowDocument,
     ShadowState,
 )
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_MAC
 from homeassistant.core import HomeAssistant, callback
@@ -183,10 +183,8 @@ class ModernFormsHub:
         self._status_listeners.append(listener)
 
         def _unregister() -> None:
-            try:
+            with contextlib.suppress(ValueError):
                 self._status_listeners.remove(listener)
-            except ValueError:
-                pass
 
         return _unregister
 
@@ -203,10 +201,8 @@ class ModernFormsHub:
         self._firmware_listeners.append(listener)
 
         def _unregister() -> None:
-            try:
+            with contextlib.suppress(ValueError):
                 self._firmware_listeners.remove(listener)
-            except ValueError:
-                pass
 
         return _unregister
 

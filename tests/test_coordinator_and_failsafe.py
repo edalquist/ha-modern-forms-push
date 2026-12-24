@@ -8,7 +8,6 @@ from typing import Any
 from aiomodernforms.models import Device, Generation
 from aiomodernforms_cloud.exceptions import ModernFormsAuthError
 from aiomodernforms_cloud.models import AuthTokens, ShadowDocument, ShadowState
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 

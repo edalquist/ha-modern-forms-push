@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 import time
 from typing import Any
-
-import pytest
 
 from aiomodernforms import ModernFormsConnectionError
 from aiomodernforms.models import ConfigInfo, Device, Generation
@@ -19,7 +17,6 @@ from aiomodernforms_cloud.models import (
     ShadowDocument,
     ShadowState,
 )
-
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.components.update import UpdateDeviceClass, UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntry
@@ -514,7 +511,7 @@ async def test_config_flow_shadow_local_ip_hints_and_zeroconf_precedence(
                 access_key="AK",
                 secret_key="SK",
                 session_token="ST",
-                expiration=datetime.now(timezone.utc) + timedelta(hours=1),
+                expiration=datetime.now(UTC) + timedelta(hours=1),
             )
 
     class FakeClient:

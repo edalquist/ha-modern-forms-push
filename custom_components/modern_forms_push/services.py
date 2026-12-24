@@ -2,12 +2,11 @@
 
 from enum import StrEnum
 
-import probatio
-
 from homeassistant.components.fan import DOMAIN as FAN_DOMAIN
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import service
+import probatio
 
 from .const import DOMAIN
 

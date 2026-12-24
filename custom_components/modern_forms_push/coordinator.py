@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import timedelta
 import ipaddress
 import logging
@@ -25,7 +26,6 @@ from aiomodernforms_cloud.exceptions import (
     ModernFormsCloudError,
 )
 from aiomodernforms_cloud.models import ShadowDocument, ShadowState
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -360,10 +360,12 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
             if shadow.firmware_url != self._cloud_firmware_url:
                 self._cloud_firmware_url = shadow.firmware_url
                 changed = True
-        elif full_snapshot or "firmwareUrl" in shadow.raw:
-            if self._cloud_firmware_url is not None:
-                self._cloud_firmware_url = None
-                changed = True
+        elif (
+            (full_snapshot or "firmwareUrl" in shadow.raw)
+            and self._cloud_firmware_url is not None
+        ):
+            self._cloud_firmware_url = None
+            changed = True
         if shadow.fan_gen is not None and shadow.fan_gen != self._cloud_fan_gen:
             self._cloud_fan_gen = shadow.fan_gen
             changed = True
@@ -576,7 +578,7 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         ):
             self._schedule_local_ip_probe(self._cloud_local_ip)
 
-        if self.data is None:
+        if self.data is None:  # type: ignore[has-type]
             if not has_reported:
                 return
             new_dev = shadow_to_device(
@@ -782,10 +784,8 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         self._reconcile_debouncer.async_cancel()
         if self._local_ip_probe_task is not None and not self._local_ip_probe_task.done():
             self._local_ip_probe_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._local_ip_probe_task
-            except asyncio.CancelledError:
-                pass
         self._local_ip_probe_task = None
         await super().async_shutdown()
 

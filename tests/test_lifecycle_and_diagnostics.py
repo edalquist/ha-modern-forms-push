@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 from typing import Any
-
-import pytest
 
 from aiomodernforms.models import Device, Generation
 from aiomodernforms_cloud.exceptions import (
@@ -14,7 +12,6 @@ from aiomodernforms_cloud.exceptions import (
     ModernFormsConnectionError,
 )
 from aiomodernforms_cloud.models import AuthTokens, AwsCredentials, ShadowDocument, ShadowState
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import (
@@ -23,12 +20,14 @@ from homeassistant.exceptions import (
     HomeAssistantError,
 )
 from homeassistant.helpers.update_coordinator import UpdateFailed
+import pytest
 
 from custom_components.modern_forms_push import (
     PLATFORMS,
     async_setup,
     async_setup_entry,
     async_unload_entry,
+    hub as hub_mod,
 )
 from custom_components.modern_forms_push.const import (
     CONF_CLIENT_ID,
@@ -47,7 +46,6 @@ from custom_components.modern_forms_push.coordinator import (
 from custom_components.modern_forms_push.diagnostics import (
     async_get_config_entry_diagnostics,
 )
-from custom_components.modern_forms_push import hub as hub_mod
 from custom_components.modern_forms_push.hub import ModernFormsHub
 
 
@@ -323,7 +321,7 @@ async def test_creds_lock_prevents_concurrent_refresh_stampede(monkeypatch) -> N
             access_key="AKIA_TEST",
             secret_key="SECRET",
             session_token="TOKEN",
-            expiration=datetime.now(timezone.utc) + timedelta(hours=1),
+            expiration=datetime.now(UTC) + timedelta(hours=1),
         )
 
     hub._auth.refresh = fake_refresh  # type: ignore[method-assign]
@@ -361,7 +359,7 @@ async def test_authorization_error_retries_once_without_reauth_vs_auth_error_mf1
             access_key=f"AKIA_{cred_calls}",
             secret_key="SEC",
             session_token=f"TOK_{cred_calls}",
-            expiration=datetime.now(timezone.utc) + timedelta(hours=1),
+            expiration=datetime.now(UTC) + timedelta(hours=1),
         )
 
     hub._async_get_credentials = fake_get_creds  # type: ignore[method-assign]

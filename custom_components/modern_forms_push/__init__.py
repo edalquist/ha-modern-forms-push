@@ -15,7 +15,6 @@ from aiomodernforms_cloud.exceptions import (
     ModernFormsAuthError,
     ModernFormsCloudError,
 )
-
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -98,15 +97,15 @@ async def async_unload_entry(
 
 
 def modernforms_exception_handler[
-    _ModernFormsDeviceEntityT: ModernFormsDeviceEntity,
-    **_P,
+    ModernFormsDeviceEntityT: ModernFormsDeviceEntity,
+    **P,
 ](
-    func: Callable[Concatenate[_ModernFormsDeviceEntityT, _P], Any],
-) -> Callable[Concatenate[_ModernFormsDeviceEntityT, _P], Coroutine[Any, Any, None]]:
+    func: Callable[Concatenate[ModernFormsDeviceEntityT, P], Any],
+) -> Callable[Concatenate[ModernFormsDeviceEntityT, P], Coroutine[Any, Any, None]]:
     """Decorate Modern Forms calls to handle exceptions and record local commands."""
 
     async def handler(
-        self: _ModernFormsDeviceEntityT, *args: _P.args, **kwargs: _P.kwargs
+        self: ModernFormsDeviceEntityT, *args: P.args, **kwargs: P.kwargs
     ) -> None:
         try:
             await func(self, *args, **kwargs)

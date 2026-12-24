@@ -5,26 +5,21 @@ import inspect
 import time
 from typing import Any
 
-import pytest
-
 from aiomodernforms import (
     ModernFormsInvalidSettingsError,
-    ModernFormsNotSupportedError,
 )
 from aiomodernforms.const import STATE_LIGHT_FIXTURES
 from aiomodernforms.models import Device, Generation, Light
 from aiomodernforms_cloud.models import ShadowDocument, ShadowState
-
 from homeassistant.components.light import ATTR_BRIGHTNESS
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
+import pytest
 
 from custom_components.modern_forms_push.binary_sensor import (
     ModernFormsCloudPushConnectedSensor,
-    ModernFormsFanSleepTimerActive,
-    ModernFormsLightSleepTimerActive,
     async_setup_entry as binary_sensor_setup,
 )
 from custom_components.modern_forms_push.button import (
@@ -57,8 +52,6 @@ from custom_components.modern_forms_push.number import (
     async_setup_entry as number_setup,
 )
 from custom_components.modern_forms_push.sensor import (
-    ModernFormsFanTimerRemainingTimeSensor,
-    ModernFormsLightTimerRemainingTimeSensor,
     async_setup_entry as sensor_setup,
 )
 from custom_components.modern_forms_push.switch import (

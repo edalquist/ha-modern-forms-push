@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timezone
+import contextlib
+from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 import ssl
 import sys
 import types
-from pathlib import Path
 from typing import Any, Generic, TypeVar
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -232,10 +233,8 @@ def _install_ha_stubs() -> None:
             self.update_listeners.append(listener)
 
             def _unsub() -> None:
-                try:
+                with contextlib.suppress(ValueError):
                     self.update_listeners.remove(listener)
-                except ValueError:
-                    pass
 
             return _unsub
 
@@ -332,10 +331,8 @@ def _install_ha_stubs() -> None:
             self.listeners.append(item)
 
             def _unsub() -> None:
-                try:
+                with contextlib.suppress(ValueError):
                     self.listeners.remove(item)
-                except ValueError:
-                    pass
 
             return _unsub
 
@@ -789,8 +786,8 @@ def _install_ha_stubs() -> None:
     update_coordinator.UpdateFailed = UpdateFailed  # type: ignore[attr-defined]
 
     # Util modules (exact HA scaling / percentage / dt math)
-    dt_util.utcnow = lambda: datetime.now(timezone.utc)  # type: ignore[attr-defined]
-    dt_util.utc_from_timestamp = lambda ts: datetime.fromtimestamp(ts, tz=timezone.utc)  # type: ignore[attr-defined]
+    dt_util.utcnow = lambda: datetime.now(UTC)  # type: ignore[attr-defined]
+    dt_util.utc_from_timestamp = lambda ts: datetime.fromtimestamp(ts, tz=UTC)  # type: ignore[attr-defined]
 
     def int_states_in_range(low_high_range: tuple[float, float]) -> int:
         return int(low_high_range[1] - low_high_range[0] + 1)

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from aiomodernforms import ModernFormsEmptyResponseError
 from aiomodernforms.models import Device, Generation
 from aiomodernforms_cloud.exceptions import ModernFormsAuthError, ModernFormsConnectionError
 from aiomodernforms_cloud.models import AuthTokens, AwsCredentials, CloudDevice
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_MAC, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
@@ -239,7 +238,7 @@ async def test_options_flow_persists_rotated_token_single_reload_and_error_handl
                 access_key="AKIA",
                 secret_key="SEC",
                 session_token="TOK",
-                expiration=datetime.now(timezone.utc) + timedelta(hours=1),
+                expiration=datetime.now(UTC) + timedelta(hours=1),
             )
 
     class FakeClient:
@@ -392,8 +391,9 @@ async def test_reconfigure_flow_updates_tokens_mf30(monkeypatch) -> None:
 async def test_discover_lan_ips_probes_concurrently_and_reads_txt_mac_mf31(
     monkeypatch,
 ) -> None:
-    from custom_components.modern_forms_push import config_flow as cf_mod
     from zeroconf import ServiceStateChange
+
+    from custom_components.modern_forms_push import config_flow as cf_mod
 
     class FakeBrowser:
         def __init__(self, zc: Any, service_type: str, handlers: list[Any]) -> None:
