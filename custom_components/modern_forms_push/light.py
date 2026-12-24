@@ -39,11 +39,7 @@ async def async_setup_entry(
     hub = config_entry.runtime_data
     entities: list[ModernFormsLightEntity] = []
     for coordinator in hub.coordinators.values():
-        has_light = bool(coordinator.data.info.light_type) or (
-            not coordinator.has_local_connection
-            and coordinator.data.state.light_on is not None
-        )
-        if not has_light:
+        if not coordinator.has_light:
             continue
         for light in coordinator.data.state.light_fixtures:
             entities.append(
@@ -138,10 +134,16 @@ class ModernFormsLightEntity(ModernFormsDeviceEntity, LightEntity):
     @modernforms_exception_handler
     @override
     async def async_turn_on(self, **kwargs: Any) -> None:
+        if ATTR_BRIGHTNESS in kwargs and kwargs[ATTR_BRIGHTNESS] == 0:
+            await self.coordinator.async_control_light(
+                self._address, on=LIGHT_POWER_OFF
+            )
+            return
         data: dict[str, Any] = {OPT_ON: LIGHT_POWER_ON}
         if ATTR_BRIGHTNESS in kwargs:
-            data[OPT_BRIGHTNESS] = ranged_value_to_percentage(
-                BRIGHTNESS_RANGE, kwargs[ATTR_BRIGHTNESS]
+            data[OPT_BRIGHTNESS] = max(
+                1,
+                ranged_value_to_percentage(BRIGHTNESS_RANGE, kwargs[ATTR_BRIGHTNESS]),
             )
         if ATTR_COLOR_TEMP_KELVIN in kwargs:
             data[OPT_COLOR_TEMP_KELVIN] = kwargs[ATTR_COLOR_TEMP_KELVIN]

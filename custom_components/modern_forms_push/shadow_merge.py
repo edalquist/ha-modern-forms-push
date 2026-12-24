@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from aiomodernforms.const import (
@@ -9,17 +10,28 @@ from aiomodernforms.const import (
     INFO_DEVICE_NAME,
     INFO_MAC,
     STATE_ADAPTIVE_LEARNING,
+    STATE_AWAY_MODE,
     STATE_DECOMMISSION,
     STATE_FAN_DIRECTION,
     STATE_FAN_POWER,
     STATE_FAN_SLEEP_TIMER,
     STATE_FAN_SPEED,
+    STATE_FAN_TIMER,
     STATE_LIGHT_BRIGHTNESS,
+    STATE_LIGHT_COLOR_TEMP,
     STATE_LIGHT_FIXTURES,
     STATE_LIGHT_POWER,
     STATE_LIGHT_SLEEP_TIMER,
+    STATE_LIGHT_TIMER,
+    STATE_WIND_POWER,
+    STATE_WIND_SPEED,
 )
-from aiomodernforms.models import Device as ModernFormsDeviceState, Generation, State
+from aiomodernforms.models import (
+    Device as ModernFormsDeviceState,
+    Generation,
+    Light,
+    State,
+)
 from aiomodernforms_cloud.models import ShadowState
 
 _TRACKED_STATE_ATTRS = (
@@ -27,10 +39,16 @@ _TRACKED_STATE_ATTRS = (
     "fan_speed",
     "fan_direction",
     "fan_sleep_timer",
+    "fan_timer",
     "light_on",
     "light_brightness",
+    "light_color_temp_kelvin",
     "light_sleep_timer",
+    "light_timer",
+    "away_mode_enabled",
     "adaptive_learning_enabled",
+    "wind",
+    "wind_speed",
     "decommission",
 )
 
@@ -47,6 +65,42 @@ def normalize_client_id(
         if cleaned:
             return f"MF_{cleaned}"
     return None
+
+
+def _shadow_updates(shadow: ShadowState) -> dict[str, Any]:
+    """Extract normalized non-None ``aiomodernforms.State`` fields from ``shadow``."""
+    updates: dict[str, Any] = {}
+    if shadow.fan_on is not None:
+        updates[STATE_FAN_POWER] = shadow.fan_on
+    if shadow.fan_speed is not None:
+        updates[STATE_FAN_SPEED] = shadow.fan_speed
+    if shadow.fan_direction is not None:
+        updates[STATE_FAN_DIRECTION] = shadow.fan_direction
+    if shadow.fan_sleep_timer is not None:
+        updates[STATE_FAN_SLEEP_TIMER] = shadow.fan_sleep_timer
+    if shadow.fan_timer is not None:
+        updates[STATE_FAN_TIMER] = shadow.fan_timer
+    if shadow.light_on is not None:
+        updates[STATE_LIGHT_POWER] = shadow.light_on
+    if shadow.light_brightness is not None:
+        updates[STATE_LIGHT_BRIGHTNESS] = round(shadow.light_brightness)
+    if shadow.light_color_temp_kelvin is not None:
+        updates[STATE_LIGHT_COLOR_TEMP] = shadow.light_color_temp_kelvin
+    if shadow.light_sleep_timer is not None:
+        updates[STATE_LIGHT_SLEEP_TIMER] = shadow.light_sleep_timer
+    if shadow.light_timer is not None:
+        updates[STATE_LIGHT_TIMER] = shadow.light_timer
+    if shadow.away_mode is not None:
+        updates[STATE_AWAY_MODE] = shadow.away_mode
+    if shadow.adaptive_learning is not None:
+        updates[STATE_ADAPTIVE_LEARNING] = shadow.adaptive_learning
+    if shadow.wind is not None:
+        updates[STATE_WIND_POWER] = shadow.wind
+    if shadow.wind_speed is not None:
+        updates[STATE_WIND_SPEED] = shadow.wind_speed
+    if shadow.decommission is not None:
+        updates[STATE_DECOMMISSION] = shadow.decommission
+    return updates
 
 
 def shadow_to_device(
@@ -66,25 +120,14 @@ def shadow_to_device(
         info_data[INFO_MAC] = mac_address or shadow.mac or ""
 
     state_data = dict(raw)
-    if shadow.fan_on is not None:
-        state_data.setdefault(STATE_FAN_POWER, shadow.fan_on)
-    if shadow.fan_speed is not None:
-        state_data.setdefault(STATE_FAN_SPEED, shadow.fan_speed)
-    if shadow.fan_direction is not None:
-        state_data.setdefault(STATE_FAN_DIRECTION, shadow.fan_direction)
-    if shadow.fan_sleep_timer is not None:
-        state_data.setdefault(STATE_FAN_SLEEP_TIMER, shadow.fan_sleep_timer)
-    if shadow.light_on is not None:
-        state_data.setdefault(STATE_LIGHT_POWER, shadow.light_on)
-    if shadow.light_brightness is not None:
-        state_data.setdefault(STATE_LIGHT_BRIGHTNESS, shadow.light_brightness)
-    if shadow.light_sleep_timer is not None:
-        state_data.setdefault(STATE_LIGHT_SLEEP_TIMER, shadow.light_sleep_timer)
-    if shadow.adaptive_learning is not None:
-        state_data.setdefault(STATE_ADAPTIVE_LEARNING, shadow.adaptive_learning)
-    if shadow.decommission is not None:
-        state_data.setdefault(STATE_DECOMMISSION, shadow.decommission)
+    raw_fixtures = state_data.get(STATE_LIGHT_FIXTURES)
+    if raw_fixtures is not None and not (
+        isinstance(raw_fixtures, list)
+        and all(isinstance(item, Light) for item in raw_fixtures)
+    ):
+        state_data.pop(STATE_LIGHT_FIXTURES, None)
 
+    state_data.update(_shadow_updates(shadow))
     return ModernFormsDeviceState(state_data=state_data, info_data=info_data)
 
 
@@ -98,35 +141,15 @@ def apply_shadow_to_device(
 
     For Gen1/2/3 single-light fans, ``STATE_LIGHT_FIXTURES`` is dropped from the
     rebuilt dict so ``State.from_dict()`` regenerates the single ``Light`` fixture
-    with the updated power and brightness. For Gen4 multi-fixture fans, the
-    existing ``light_fixtures`` list is preserved until the debounced local
-    refresh reconciles individual addressed fixtures.
+    with the updated power, brightness, and color temperature. For Gen4
+    multi-fixture fans, the existing ``light_fixtures`` list is preserved until
+    the debounced local refresh reconciles individual addressed fixtures.
     """
-    state_dict: dict[str, Any] = device.state.to_dict()
-
-    updates: dict[str, Any] = {}
-    if shadow.fan_on is not None:
-        updates[STATE_FAN_POWER] = shadow.fan_on
-    if shadow.fan_speed is not None:
-        updates[STATE_FAN_SPEED] = shadow.fan_speed
-    if shadow.fan_direction is not None:
-        updates[STATE_FAN_DIRECTION] = shadow.fan_direction
-    if shadow.fan_sleep_timer is not None:
-        updates[STATE_FAN_SLEEP_TIMER] = shadow.fan_sleep_timer
-    if shadow.light_on is not None:
-        updates[STATE_LIGHT_POWER] = shadow.light_on
-    if shadow.light_brightness is not None:
-        updates[STATE_LIGHT_BRIGHTNESS] = shadow.light_brightness
-    if shadow.light_sleep_timer is not None:
-        updates[STATE_LIGHT_SLEEP_TIMER] = shadow.light_sleep_timer
-    if shadow.adaptive_learning is not None:
-        updates[STATE_ADAPTIVE_LEARNING] = shadow.adaptive_learning
-    if shadow.decommission is not None:
-        updates[STATE_DECOMMISSION] = shadow.decommission
-
+    updates = _shadow_updates(shadow)
     if not updates:
         return device, False
 
+    state_dict: dict[str, Any] = device.state.to_dict()
     state_dict.update(updates)
 
     fixtures = device.state.light_fixtures
@@ -147,12 +170,6 @@ def apply_shadow_to_device(
     if not changed:
         return device, False
 
-    new_device = ModernFormsDeviceState(
-        state_data={},
-        info_data={},
-        generation=device.generation,
-    )
-    new_device.info = device.info
+    new_device = copy.copy(device)
     new_device.state = new_state
-    new_device.generation = device.generation
     return new_device, True

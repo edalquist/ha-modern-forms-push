@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,10 +17,32 @@ def test_manifest_and_hacs_json() -> None:
     assert manifest["version"] == "0.1.0"
     assert manifest["config_flow"] is True
     assert manifest["iot_class"] == "cloud_push"
+    assert "zeroconf" in manifest["dependencies"]
+    assert manifest["codeowners"]
+    assert manifest["issue_tracker"].startswith("https://")
     assert "aiomodernforms==0.3.2" in manifest["requirements"]
     assert "aiomodernforms-cloud==0.1.0" in manifest["requirements"]
     assert hacs["homeassistant"] == "2026.12.0"
     assert isinstance(icons, dict)
+
+
+def test_pyproject_requires_python_312_plus() -> None:
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    match = re.search(r'requires-python\s*=\s*">=3\.(\d+)"', pyproject)
+    assert match is not None
+    assert int(match.group(1)) >= 12
+
+
+def test_services_yaml_targets_integration_and_int_examples() -> None:
+    text = (COMP / "services.yaml").read_text(encoding="utf-8")
+    integrations = re.findall(r"^\s*integration:\s*(\S+)\s*$", text, re.MULTILINE)
+    assert integrations == ["modern_forms_push"] * 4
+    examples = re.findall(r"^\s*example:\s*(.+?)\s*$", text, re.MULTILINE)
+    assert len(examples) == 2
+    for example in examples:
+        assert not example.startswith(('"', "'"))
+        value = int(example)
+        assert 1 <= value <= 1440
 
 
 def test_strings_and_translations_resolved() -> None:
@@ -27,7 +50,27 @@ def test_strings_and_translations_resolved() -> None:
     en_text = (COMP / "translations" / "en.json").read_text(encoding="utf-8")
     assert "[%key:" not in strings_text
     assert "[%key:" not in en_text
-    assert json.loads(strings_text) == json.loads(en_text)
+    data = json.loads(strings_text)
+    assert data == json.loads(en_text)
+
+    # MF-19: options.error and wrong_device keys present
+    assert set(data["options"]["error"]) >= {
+        "cannot_connect",
+        "invalid_auth",
+        "wrong_device",
+    }
+    assert "wrong_device" in data["config"]["error"]
+    assert "reconfigure_successful" in data["config"]["abort"]
+
+    # MF-30: data_description keys cover data keys
+    for section, step in (
+        ("config", "user"),
+        ("config", "reauth_confirm"),
+        ("config", "reconfigure"),
+        ("options", "init"),
+    ):
+        step_obj = data[section]["step"][step]
+        assert set(step_obj["data_description"]) == set(step_obj["data"])
 
 
 def test_no_plaintext_app_constants() -> None:

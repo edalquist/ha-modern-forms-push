@@ -4,11 +4,13 @@
       "already_configured": "Account or device is already configured",
       "cannot_connect": "Failed to connect",
       "no_hub_configured": "Please set up your Modern Forms Push account first to add all fans.",
-      "reauth_successful": "Re-authentication was successful"
+      "reauth_successful": "Re-authentication was successful",
+      "reconfigure_successful": "Re-configuration was successful"
     },
     "error": {
       "cannot_connect": "Failed to connect",
-      "invalid_auth": "Invalid authentication"
+      "invalid_auth": "Invalid authentication",
+      "wrong_device": "The IP address belongs to a different Modern Forms fan"
     },
     "flow_title": "{name}",
     "step": {
@@ -33,11 +35,29 @@
         "description": "Your Modern Forms cloud session expired for {email}. Enter your password to restore real-time push updates. Local fan control remains active.",
         "data": {
           "password": "Password"
+        },
+        "data_description": {
+          "password": "Your Modern Forms account password (discarded after login)."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Modern Forms Push",
+        "description": "Enter your Modern Forms password for {email} to refresh your cloud credentials. Your password is discarded after login.",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "Your Modern Forms account password (discarded after login)."
         }
       }
     }
   },
   "options": {
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "invalid_auth": "Invalid authentication",
+      "wrong_device": "The IP address belongs to a different Modern Forms fan"
+    },
     "step": {
       "init": {
         "title": "Modern Forms Push options",
@@ -47,6 +67,12 @@
           "mqtt_heartbeat_interval": "Cloud push heartbeat interval (seconds)",
           "enable_local_reconcile": "Reconcile local state after cloud push",
           "sync_cloud_devices": "Sync new fans from Modern Forms account"
+        },
+        "data_description": {
+          "local_poll_interval": "How often to poll local fans when cloud push is disconnected.",
+          "mqtt_heartbeat_interval": "How often to poll local fans as a heartbeat while cloud push is connected.",
+          "enable_local_reconcile": "Run a brief debounced local poll after each cloud push to reconcile full device state.",
+          "sync_cloud_devices": "Query your Modern Forms cloud account for newly added fans."
         }
       }
     }
@@ -99,8 +125,14 @@
     "communication_error": {
       "message": "Error communicating with the Modern Forms device"
     },
+    "invalid_preset_mode": {
+      "message": "Invalid preset mode '{preset_mode}'"
+    },
     "invalid_response": {
       "message": "Invalid response from the Modern Forms device"
+    },
+    "invalid_settings": {
+      "message": "Invalid setting or unsupported feature for this Modern Forms device"
     },
     "sleep_timer_not_supported": {
       "message": "This fan does not support sleep timers"

@@ -6,7 +6,7 @@ from typing import Any
 
 from aiomodernforms.models import Device, Generation
 from aiomodernforms_cloud.exceptions import ModernFormsAuthError
-from aiomodernforms_cloud.models import ShadowDocument, ShadowState
+from aiomodernforms_cloud.models import AuthTokens, ShadowDocument, ShadowState
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -164,10 +164,12 @@ async def test_hub_manages_hybrid_and_cloud_only_devices_and_reauth(monkeypatch)
     class FakePushClient:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             del args, kwargs
-            self.refresh_token = "ref-new"
+            self.refresh_token = "ref-old"
+            self.cognito_username = "uuid-1"
             self.device_cbs: dict[str, Any] = {}
             self.conn_cbs: list[Any] = []
             self.auth_cbs: list[Any] = []
+            self.token_cbs: list[Any] = []
             self.started = False
             self.stopped = False
 
@@ -187,6 +189,17 @@ async def test_hub_manages_hybrid_and_cloud_only_devices_and_reauth(monkeypatch)
         def register_auth_error_listener(self, cb: Any):
             self.auth_cbs.append(cb)
             return lambda: None
+
+        def register_token_listener(self, cb: Any):
+            self.token_cbs.append(cb)
+            return lambda: None
+
+        def update_tokens(
+            self, refresh_token: str, cognito_username: str | None = None
+        ) -> None:
+            self.refresh_token = refresh_token
+            if cognito_username is not None:
+                self.cognito_username = cognito_username
 
         async def start(self) -> None:
             self.started = True
@@ -226,6 +239,15 @@ async def test_hub_manages_hybrid_and_cloud_only_devices_and_reauth(monkeypatch)
 
     await hub.async_start()
     fake_push: FakePushClient = hub._push  # type: ignore[assignment]
+    for cb in fake_push.token_cbs:
+        cb(
+            AuthTokens(
+                id_token="id-1",
+                access_token="acc-1",
+                refresh_token="ref-new",
+                cognito_username="uuid-1",
+            )
+        )
     for cb in fake_push.conn_cbs:
         cb(True, None)
     assert hub.is_connected is True

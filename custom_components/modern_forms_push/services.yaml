@@ -1,12 +1,12 @@
 set_light_sleep_timer:
   target:
     entity:
-      integration: modern_forms
+      integration: modern_forms_push
       domain: light
   fields:
     sleep_time:
       required: true
-      example: "900"
+      example: 30
       selector:
         number:
           min: 1
@@ -15,17 +15,17 @@ set_light_sleep_timer:
 clear_light_sleep_timer:
   target:
     entity:
-      integration: modern_forms
+      integration: modern_forms_push
       domain: light
 set_fan_sleep_timer:
   target:
     entity:
-      integration: modern_forms
+      integration: modern_forms_push
       domain: fan
   fields:
     sleep_time:
       required: true
-      example: "900"
+      example: 30
       selector:
         number:
           min: 1
@@ -34,5 +34,5 @@ set_fan_sleep_timer:
 clear_fan_sleep_timer:
   target:
     entity:
-      integration: modern_forms
+      integration: modern_forms_push
       domain: fan

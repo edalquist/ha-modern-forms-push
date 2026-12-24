@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import override
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
@@ -27,11 +27,11 @@ async def async_setup_entry(
     sensors: list[ModernFormsSensor] = []
 
     for coordinator in hub.coordinators.values():
-        if coordinator.data.has_sleep_timer():
+        if coordinator.data is not None and coordinator.data.has_sleep_timer():
             sensors.append(
                 ModernFormsFanTimerRemainingTimeSensor(entry.entry_id, coordinator)
             )
-            if coordinator.data.info.light_type:
+            if coordinator.has_light:
                 sensors.append(
                     ModernFormsLightTimerRemainingTimeSensor(
                         entry.entry_id, coordinator
@@ -74,6 +74,11 @@ class ModernFormsLightTimerRemainingTimeSensor(ModernFormsSensor):
     @property
     @override
     def native_value(self) -> StateType | datetime:
+        if self.coordinator.data.has_relative_timers():
+            relative = self.coordinator.data.state.light_timer
+            if not relative or relative <= CLEAR_TIMER:
+                return None
+            return dt_util.utcnow() + timedelta(seconds=relative)
         timer = self.coordinator.data.state.light_sleep_timer
         if not timer or timer == CLEAR_TIMER:
             return None
@@ -101,6 +106,11 @@ class ModernFormsFanTimerRemainingTimeSensor(ModernFormsSensor):
     @property
     @override
     def native_value(self) -> StateType | datetime:
+        if self.coordinator.data.has_relative_timers():
+            relative = self.coordinator.data.state.fan_timer
+            if not relative or relative <= CLEAR_TIMER:
+                return None
+            return dt_util.utcnow() + timedelta(seconds=relative)
         timer = self.coordinator.data.state.fan_sleep_timer
         if not timer or timer == CLEAR_TIMER:
             return None

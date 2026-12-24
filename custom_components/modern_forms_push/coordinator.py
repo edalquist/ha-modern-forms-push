@@ -7,13 +7,21 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, override
 
-from aiomodernforms import ModernFormsDevice, ModernFormsError
-from aiomodernforms.models import Device as ModernFormsDeviceState
-from aiomodernforms_cloud.exceptions import ModernFormsCloudError
+from aiomodernforms import (
+    ModernFormsDevice,
+    ModernFormsError,
+    ModernFormsNotSupportedError,
+)
+from aiomodernforms.models import Device as ModernFormsDeviceState, Generation
+from aiomodernforms_cloud.exceptions import (
+    ModernFormsAuthError,
+    ModernFormsCloudError,
+)
 from aiomodernforms_cloud.models import ShadowDocument, ShadowState
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -80,6 +88,9 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
             options.get(CONF_ENABLE_LOCAL_RECONCILE, DEFAULT_ENABLE_LOCAL_RECONCILE)
         )
         self._cloud_push_active = False
+        self._bootstrapped_from_cloud = False
+        self._shadow_has_light = False
+        self._shutdown = False
         self._last_local_command_ts: float = 0.0
         self._command_cooldown = DEFAULT_LOCAL_COMMAND_COOLDOWN_SECONDS
         self._reconcile_debouncer = Debouncer(
@@ -117,10 +128,8 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
 
     @property
     def device_identifier(self) -> str:
-        """Stable HA device/entity identifier (MAC when known, else clientId)."""
-        if self.data is not None and self.data.info.mac_address:
-            return self.data.info.mac_address
-        return self._mac_address or self._client_id
+        """Immutable HA device/entity identifier derived from AWS IoT clientId."""
+        return self._client_id.strip().upper()
 
     @property
     def has_local_connection(self) -> bool:
@@ -128,9 +137,28 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         return self.modern_forms is not None
 
     @property
+    def has_light(self) -> bool:
+        """Return True when this fan exposes a light kit."""
+        if self.data is None:
+            return False
+        if self.data.info.light_type:
+            return True
+        if self.data.generation == Generation.GEN4:
+            return bool(self.data.state.light_fixtures)
+        if not self.has_local_connection or self._bootstrapped_from_cloud:
+            return self._shadow_has_light
+        return False
+
+    @property
     def cloud_push_active(self) -> bool:
         """Return True when backed by an active MQTT-over-WSS push session."""
         return self._cloud_push_active
+
+    @callback
+    def mark_cloud_bootstrap(self, shadow: ShadowState) -> None:
+        """Record that initial state came from an AWS IoT shadow document."""
+        self._bootstrapped_from_cloud = True
+        self._shadow_has_light = shadow.light_on is not None
 
     @callback
     def note_local_command(self) -> None:
@@ -138,7 +166,9 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         self._last_local_command_ts = time.monotonic()
 
     @callback
-    def set_cloud_push_active(self, active: bool) -> None:
+    def set_cloud_push_active(
+        self, active: bool, *, reschedule: bool = True
+    ) -> None:
         """Toggle between relaxed heartbeat polling and fast fallback polling."""
         if self._cloud_push_active == active:
             return
@@ -161,13 +191,15 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
             self.has_local_connection,
             target_seconds,
         )
-        if not active:
+        if not active and reschedule and not self._shutdown:
             schedule = getattr(self, "_schedule_refresh", None)
             if callable(schedule):
                 schedule()
 
     async def async_handle_cloud_push(self, doc: ShadowDocument) -> None:
         """Apply an incoming AWS IoT shadow document using the hybrid strategy."""
+        if self._shutdown:
+            return
         if self.data is None:
             new_dev = shadow_to_device(
                 doc.current,
@@ -175,39 +207,61 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
                 device_name=self._device_name,
                 mac_address=self._mac_address,
             )
-            self.async_set_updated_data(new_dev)
-            if self.has_local_connection and self._enable_local_reconcile:
-                await self._reconcile_debouncer.async_call()
+            self.mark_cloud_bootstrap(doc.current)
+            if self.has_local_connection:
+                self.data = new_dev
+                self.async_update_listeners()
+                if self._enable_local_reconcile:
+                    await self._reconcile_debouncer.async_call()
+            else:
+                self.async_set_updated_data(new_dev)
             return
 
         updated_device, changed = apply_shadow_to_device(self.data, doc.current)
         if not changed:
             return
 
-        elapsed = time.monotonic() - self._last_local_command_ts
-        if self._last_local_command_ts > 0 and elapsed < self._command_cooldown:
-            _LOGGER.debug(
-                "Suppressing cloud echo patch for %s (%.2fs after local command)",
-                self._client_id,
-                elapsed,
-            )
-            if self.has_local_connection and self._enable_local_reconcile:
+        if self.has_local_connection:
+            elapsed = time.monotonic() - self._last_local_command_ts
+            if self._last_local_command_ts > 0 and elapsed < self._command_cooldown:
+                _LOGGER.debug(
+                    "Suppressing cloud echo patch for %s (%.2fs after local command)",
+                    self._client_id,
+                    elapsed,
+                )
+                if self._enable_local_reconcile:
+                    await self._reconcile_debouncer.async_call()
+                return
+
+            # Preserve local LAN availability (last_update_success) and poll schedule.
+            self.data = updated_device
+            self.async_update_listeners()
+            if self._enable_local_reconcile:
                 await self._reconcile_debouncer.async_call()
             return
 
         self.async_set_updated_data(updated_device)
-        if self.has_local_connection and self._enable_local_reconcile:
-            await self._reconcile_debouncer.async_call()
 
     async def _async_apply_desired_shadow(self, desired: dict[str, Any]) -> None:
         if not desired:
             return
-        shadow = await self.hub.async_update_shadow(self._client_id, desired)
+        await self.hub.async_update_shadow(self._client_id, desired)
         if self.data is not None:
-            patch = shadow if shadow.raw else ShadowState.from_dict(desired, client_id=self._client_id)
+            patch = ShadowState.from_dict(desired, client_id=self._client_id)
             updated, changed = apply_shadow_to_device(self.data, patch)
             if changed:
                 self.data = updated
+                self.async_update_listeners()
+
+    def _sleep_shadow_payload(
+        self, epoch_key: str, relative_key: str, sleep: int
+    ) -> dict[str, int]:
+        """Encode sleep timer seconds into the appropriate AWS IoT shadow field."""
+        if self.data is not None and self.data.has_relative_timers():
+            return {relative_key: 0 if sleep <= 0 else sleep}
+        if sleep <= 0:
+            return {epoch_key: 0}
+        return {epoch_key: int(time.time()) + sleep}
 
     async def async_control_fan(
         self,
@@ -237,6 +291,10 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
             await self.modern_forms.fan(**kwargs)
             return
 
+        if wind is not None or wind_speed is not None:
+            raise ModernFormsNotSupportedError(
+                "Breeze mode controls require a local LAN connection"
+            )
         desired: dict[str, Any] = {}
         if on is not None:
             desired["fanOn"] = on
@@ -245,7 +303,9 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         if direction is not None:
             desired["fanDirection"] = direction
         if sleep is not None:
-            desired["fanSleepTimer"] = sleep
+            desired.update(
+                self._sleep_shadow_payload("fanSleepTimer", "fanTimer", sleep)
+            )
         await self._async_apply_desired_shadow(desired)
 
     async def async_control_light(
@@ -274,13 +334,19 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
                 await self.modern_forms.light_fixture(address, **kwargs)
             return
 
+        if address is not None or color_temp_kelvin is not None:
+            raise ModernFormsNotSupportedError(
+                "Addressed light fixtures and color temperature require a local LAN connection"
+            )
         desired: dict[str, Any] = {}
         if on is not None:
             desired["lightOn"] = on
         if brightness is not None:
             desired["lightBrightness"] = brightness
         if sleep is not None:
-            desired["lightSleepTimer"] = sleep
+            desired.update(
+                self._sleep_shadow_payload("lightSleepTimer", "lightTimer", sleep)
+            )
         await self._async_apply_desired_shadow(desired)
 
     async def async_set_away(self, away: bool) -> None:
@@ -300,12 +366,15 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
     async def async_reboot(self) -> None:
         """Reboot the fan over local LAN."""
         if self.modern_forms is None:
-            raise ModernFormsCloudError("Local connection required to reboot device")
+            raise ModernFormsNotSupportedError(
+                "Local connection required to reboot device"
+            )
         await self.modern_forms.reboot()
 
     @override
     async def async_shutdown(self) -> None:
         """Cancel any pending local reconcile timer on unload."""
+        self._shutdown = True
         self._reconcile_debouncer.async_cancel()
         await super().async_shutdown()
 
@@ -314,16 +383,26 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         """Fetch device state locally when configured, else from AWS IoT shadow."""
         if self.modern_forms is not None:
             try:
-                return await self.modern_forms.update(
+                device = await self.modern_forms.update(
                     full_update=not self.last_update_success
                 )
             except ModernFormsError as error:
                 raise UpdateFailed(f"Invalid response from API: {error}") from error
+            self._bootstrapped_from_cloud = False
+            return device
 
         try:
             shadow = await self.hub.async_get_shadow(self._client_id)
+        except ModernFormsAuthError as error:
+            self.hub.handle_auth_error(error)
+            if not self.hub.has_any_local_coordinators:
+                raise ConfigEntryAuthFailed(
+                    f"Modern Forms cloud authentication failed: {error}"
+                ) from error
+            raise UpdateFailed(f"Cloud authentication failed: {error}") from error
         except ModernFormsCloudError as error:
             raise UpdateFailed(f"Cloud shadow fetch failed: {error}") from error
+        self.mark_cloud_bootstrap(shadow)
         return shadow_to_device(
             shadow,
             client_id=self._client_id,

@@ -37,7 +37,7 @@ async def async_setup_entry(
             entities.append(
                 ModernFormsFanSleepTimerActive(entry.entry_id, coordinator)
             )
-            if coordinator.data.info.light_type:
+            if coordinator.has_light:
                 entities.append(
                     ModernFormsLightSleepTimerActive(entry.entry_id, coordinator)
                 )
@@ -60,7 +60,7 @@ class ModernFormsCloudPushConnectedSensor(BinarySensorEntity):
         self._attr_unique_id = f"{entry_id}_cloud_push_connected"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry_id)},
-            name=f"Modern Forms Hub ({hub.email})",
+            name="Modern Forms Hub",
             manufacturer="Modern Forms",
             model="AWS IoT Core MQTT-over-WSS",
         )
@@ -80,10 +80,10 @@ class ModernFormsCloudPushConnectedSensor(BinarySensorEntity):
     @property
     @override
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Expose subscribed devices and last error for troubleshooting."""
+        """Expose device count and sanitized last error for troubleshooting."""
         return {
-            "subscribed_devices": self._hub.subscribed_devices,
-            "last_error": self._hub.last_error,
+            "subscribed_device_count": len(self._hub.subscribed_devices),
+            "last_error": self._hub.sanitized_last_error,
         }
 
 
@@ -122,6 +122,9 @@ class ModernFormsLightSleepTimerActive(ModernFormsBinarySensor):
     @override
     def is_on(self) -> bool:
         """Return the state of the timer."""
+        if self.coordinator.data.has_relative_timers():
+            relative = self.coordinator.data.state.light_timer
+            return bool(relative and relative > CLEAR_TIMER)
         timer = self.coordinator.data.state.light_sleep_timer
         return not (
             not timer
@@ -150,6 +153,9 @@ class ModernFormsFanSleepTimerActive(ModernFormsBinarySensor):
     @override
     def is_on(self) -> bool:
         """Return the state of the timer."""
+        if self.coordinator.data.has_relative_timers():
+            relative = self.coordinator.data.state.fan_timer
+            return bool(relative and relative > CLEAR_TIMER)
         timer = self.coordinator.data.state.fan_sleep_timer
         return not (
             not timer

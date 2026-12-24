@@ -1,7 +1,7 @@
 # Modern Forms Push (Home Assistant Custom Integration)
 
 A HACS-compatible Home Assistant custom integration (`modern_forms_push`)
-targeting **Home Assistant `2026.12.3`** that combines:
+targeting **Home Assistant `2026.12.0+`** (tested on `2026.12.3`) that combines:
 
 - **[`aiomodernforms==0.3.2`](https://github.com/wonderslug/aiomodernforms)** for local LAN control and polling.
 - **`aiomodernforms-cloud`** for real-time AWS IoT Core MQTT-over-WSS push updates.
@@ -13,13 +13,13 @@ targeting **Home Assistant `2026.12.3`** that combines:
   2. A coalesced **250 ms debounced local refresh** then reconciles authoritative local state (preserving Gen3/Gen4-specific fields like breeze mode, multi-fixture lights, and CCT).
   3. Recent local HA commands apply a short echo cooldown (~1.0s) so intermediate ramping echoes don't flicker UI sliders.
 - **Pure-Local Fail-Safe:**
-  - All commands go directly over local LAN HTTP.
-  - Entity availability depends strictly on local LAN reachability.
+  - For fans with a configured local LAN IP, all commands go directly over local LAN HTTP and entity availability depends strictly on local LAN reachability.
+  - Fans without a local IP fall back to cloud shadow control/polling until a local IP is provided or discovered via Zeroconf.
   - While MQTT push is connected, local polling relaxes to a **60s heartbeat** (configurable).
-  - If MQTT disconnects, fails auth, or isn't configured, local polling immediately reverts to **5s fast local polling** (configurable).
-- **One Shared Connection & No Stored Password:**
-  - Add fans individually (Zeroconf or manual IP), then optionally add **one** Cloud Push Account entry.
-  - Your password is used once during setup/reauth to acquire a Cognito `refresh_token` and is discarded immediately.
+  - If MQTT disconnects or fails auth, local polling immediately reverts to **5s fast local polling** (configurable).
+- **One Shared Hub Connection & No Stored Password:**
+  - Sign in once to add **one** Modern Forms Push Hub entry — all fans on your account are discovered automatically and matched to local LAN IPs via Zeroconf (or entered manually in setup/Options).
+  - Your password is used once during setup/reauth/reconfigure to acquire a Cognito `refresh_token` and is discarded immediately.
   - A diagnostic `Cloud push connected` binary sensor reports real-time MQTT status.
 
 ## Setup in Home Assistant

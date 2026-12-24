@@ -5,12 +5,20 @@ from __future__ import annotations
 from collections.abc import Callable, Coroutine
 from typing import Any, Concatenate
 
-from aiomodernforms import ModernFormsConnectionError, ModernFormsError
-from aiomodernforms_cloud.exceptions import ModernFormsCloudError
+from aiomodernforms import (
+    ModernFormsConnectionError,
+    ModernFormsError,
+    ModernFormsInvalidSettingsError,
+    ModernFormsNotSupportedError,
+)
+from aiomodernforms_cloud.exceptions import (
+    ModernFormsAuthError,
+    ModernFormsCloudError,
+)
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
@@ -43,7 +51,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def _async_update_options(
     hass: HomeAssistant, entry: ModernFormsConfigEntry
 ) -> None:
-    """Reload the hub entry when device IPs or polling options change."""
+    """Reload the hub entry only when device config or polling options change."""
+    hub = getattr(entry, "runtime_data", None)
+    if hub is not None and not hub.should_reload_for_entry_update(entry):
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -65,8 +76,12 @@ async def async_setup_entry(
     )
     entry.async_on_unload(entry.add_update_listener(_async_update_options))
 
-    await hub.async_start()
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await hub.async_start()
+    except BaseException:
+        await hub.async_stop()
+        raise
     return True
 
 
@@ -74,12 +89,9 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: ModernFormsConfigEntry
 ) -> bool:
     """Unload the Modern Forms Push Hub and all fan platforms."""
-    hub = entry.runtime_data
-    unload_ok = await hass.config_entries.async_unload_platforms_or_raise(
-        entry, PLATFORMS
-    )
-    await hub.async_stop()
-    return unload_ok
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    await entry.runtime_data.async_stop()
+    return True
 
 
 def modernforms_exception_handler[
@@ -95,8 +107,25 @@ def modernforms_exception_handler[
     ) -> None:
         try:
             await func(self, *args, **kwargs)
-            self.coordinator.note_local_command()
+            if self.coordinator.has_local_connection:
+                self.coordinator.note_local_command()
             self.coordinator.async_update_listeners()
+
+        except (
+            ModernFormsInvalidSettingsError,
+            ModernFormsNotSupportedError,
+        ) as error:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_settings",
+            ) from error
+
+        except ModernFormsAuthError as error:
+            self.coordinator.hub.handle_auth_error(error)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="communication_error",
+            ) from error
 
         except (ModernFormsConnectionError, ModernFormsCloudError) as error:
             if isinstance(error, ModernFormsConnectionError):

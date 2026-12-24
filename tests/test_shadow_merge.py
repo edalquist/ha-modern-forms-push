@@ -168,3 +168,67 @@ def test_apply_shadow_preserves_gen4_addressed_light_fixtures() -> None:
     assert len(updated.state.light_fixtures) == 2
     assert updated.state.light_fixtures[0].address == 1
     assert updated.state.light_fixtures[1].address == 2
+
+
+def test_shadow_to_device_sanitizes_raw_dict_light_fixtures_and_float_brightness_mf21() -> None:
+    shadow = ShadowState.from_dict(
+        {
+            "fanOn": True,
+            "lightOn": True,
+            "lightBrightness": 50.5,
+            "lightFixtures": [{"addr": 1, "name": "Bad Raw Dict"}],
+        },
+        client_id="MF_0CDC7EE1AAE4",
+    )
+    device = shadow_to_device(shadow, client_id="MF_0CDC7EE1AAE4", device_name="Den")
+    assert len(device.state.light_fixtures) == 1
+    assert isinstance(device.state.light_fixtures[0], Light)
+    assert isinstance(device.state.light_brightness, int)
+    assert device.state.light_brightness == round(50.5)
+
+    updated, changed = apply_shadow_to_device(
+        _make_gen1_device(),
+        ShadowState(light_brightness=74.6),
+    )
+    assert changed is True
+    assert isinstance(updated.state.light_brightness, int)
+    assert updated.state.light_brightness == 75
+
+
+def test_apply_shadow_merges_expanded_fields_mf17() -> None:
+    device = Device(
+        info_data={"clientId": "MF_GEN3", "mac": "AA:BB:CC:00:00:03"},
+        state_data={
+            "fanOn": False,
+            "fanSpeed": 1,
+            "fanTimer": 0,
+            "lightOn": False,
+            "lightBrightness": 40,
+            "lightColorTemp": 3000,
+            "lightTimer": 0,
+            "awayModeEnabled": False,
+            "wind": False,
+            "windSpeed": 1,
+        },
+        generation=Generation.GEN3,
+    )
+    shadow = ShadowState.from_dict(
+        {
+            "awayModeEnabled": True,
+            "wind": True,
+            "windSpeed": 3,
+            "lightColorTemp": 4000,
+            "fanTimer": 900,
+            "lightTimer": 450,
+        },
+        client_id="MF_GEN3",
+    )
+    updated, changed = apply_shadow_to_device(device, shadow)
+    assert changed is True
+    assert updated.state.away_mode_enabled is True
+    assert updated.state.wind is True
+    assert updated.state.wind_speed == 3
+    assert updated.state.light_color_temp_kelvin == 4000
+    assert updated.state.light_fixtures[0].color_temp_kelvin == 4000
+    assert updated.state.fan_timer == 900
+    assert updated.state.light_timer == 450

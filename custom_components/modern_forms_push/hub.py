@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
+import copy
 import logging
+import re
 from typing import Any
 
 from aiomodernforms_cloud import (
+    AuthTokens,
     AwsCredentials,
     CloudConfig,
     ModernFormsAuthError,
+    ModernFormsAuthorizationError,
     ModernFormsCloudAuth,
     ModernFormsCloudClient,
     ModernFormsCloudPushClient,
@@ -20,6 +25,7 @@ from aiomodernforms_cloud import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_MAC
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import ssl as ssl_util
 
@@ -34,6 +40,8 @@ from .coordinator import ModernFormsDataUpdateCoordinator
 from .shadow_merge import shadow_to_device
 
 _LOGGER = logging.getLogger(__name__)
+_CLIENT_ID_RE = re.compile(r"MF_[0-9A-Fa-f]{6,16}")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 StatusListener = Callable[[], None]
 
@@ -64,12 +72,17 @@ class ModernFormsHub:
             ssl_context=ssl_util.get_default_context(),
         )
 
+        self._creds_lock = asyncio.Lock()
         self._cached_creds: AwsCredentials | None = None
         self.coordinators: dict[str, ModernFormsDataUpdateCoordinator] = {}
         self._unsubscribers: dict[str, Callable[[], None]] = {}
+        self._push_tasks: set[asyncio.Task[Any]] = set()
         self._status_listeners: list[StatusListener] = []
         self._is_connected = False
         self._last_error: str | None = None
+        self._stopping = False
+        self._reload_scheduled = False
+        self._reload_snapshot = self._extract_reload_snapshot(entry)
 
         self._unsub_conn = self._push.register_connection_listener(
             self._on_connection_change
@@ -77,6 +90,30 @@ class ModernFormsHub:
         self._unsub_auth = self._push.register_auth_error_listener(
             self._on_auth_error
         )
+        self._unsub_token = self._push.register_token_listener(
+            self._on_token_refresh
+        )
+
+    @staticmethod
+    def _extract_reload_snapshot(
+        entry: ConfigEntry,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return (
+            copy.deepcopy(dict(entry.options)),
+            copy.deepcopy(dict(entry.data.get(CONF_DEVICES) or {})),
+        )
+
+    @callback
+    def should_reload_for_entry_update(self, entry: ConfigEntry) -> bool:
+        """Return True only if reload-relevant options or devices changed."""
+        if self._stopping or self._reload_scheduled:
+            return False
+        new_snapshot = self._extract_reload_snapshot(entry)
+        if new_snapshot == self._reload_snapshot:
+            return False
+        self._reload_snapshot = new_snapshot
+        self._reload_scheduled = True
+        return True
 
     @property
     def is_connected(self) -> bool:
@@ -89,9 +126,25 @@ class ModernFormsHub:
         return self._last_error
 
     @property
+    def sanitized_last_error(self) -> str | None:
+        """Return a redacted, length-bounded summary of ``last_error``."""
+        if not self._last_error:
+            return None
+        cleaned = _EMAIL_RE.sub("<redacted>", self._last_error)
+        cleaned = _CLIENT_ID_RE.sub("<device>", cleaned)
+        if len(cleaned) > 120:
+            cleaned = cleaned[:117] + "..."
+        return cleaned
+
+    @property
     def subscribed_devices(self) -> list[str]:
         """Return sorted list of subscribed fan ``clientId``s."""
         return sorted(self.coordinators)
+
+    @property
+    def has_any_local_coordinators(self) -> bool:
+        """Return True if any managed fan has a local LAN connection."""
+        return any(c.has_local_connection for c in self.coordinators.values())
 
     @callback
     def register_status_listener(self, listener: StatusListener) -> Callable[[], None]:
@@ -111,38 +164,63 @@ class ModernFormsHub:
         for listener in list(self._status_listeners):
             listener()
 
-    async def _async_get_credentials(self) -> AwsCredentials:
-        if self._cached_creds is not None and not self._cached_creds.is_expiring(
-            skew_seconds=120
-        ):
+    async def _async_get_credentials(
+        self, *, force_refresh: bool = False
+    ) -> AwsCredentials:
+        async with self._creds_lock:
+            if (
+                not force_refresh
+                and self._cached_creds is not None
+                and not self._cached_creds.is_expiring(skew_seconds=120)
+            ):
+                return self._cached_creds
+            prev_identity_id = (
+                self._cached_creds.identity_id
+                if self._cached_creds is not None and not force_refresh
+                else None
+            )
+            tokens = await self._auth.refresh(
+                self._refresh_token,
+                username=self._cognito_username,
+            )
+            self._refresh_token = tokens.refresh_token
+            self._cognito_username = tokens.cognito_username
+            self._push.update_tokens(self._refresh_token, self._cognito_username)
+            self._persist_refresh_token_if_changed()
+            self._cached_creds = await self._auth.get_aws_credentials(
+                tokens.id_token, identity_id=prev_identity_id
+            )
             return self._cached_creds
-        tokens = await self._auth.refresh(
-            self._refresh_token,
-            username=self._cognito_username,
-        )
-        self._refresh_token = tokens.refresh_token
-        self._cognito_username = tokens.cognito_username
-        self._persist_refresh_token_if_changed()
-        self._cached_creds = await self._auth.get_aws_credentials(tokens.id_token)
-        return self._cached_creds
 
     async def async_get_shadow(self, client_id: str) -> ShadowState:
         """Fetch a device's current AWS IoT shadow via REST."""
         creds = await self._async_get_credentials()
-        return await self._cloud_client.get_shadow(client_id, creds)
+        try:
+            return await self._cloud_client.get_shadow(client_id, creds)
+        except ModernFormsAuthorizationError:
+            self._cached_creds = None
+            creds = await self._async_get_credentials(force_refresh=True)
+            return await self._cloud_client.get_shadow(client_id, creds)
 
     async def async_update_shadow(
         self, client_id: str, desired: dict[str, Any]
     ) -> ShadowState:
         """Update a device's desired AWS IoT shadow via REST."""
         creds = await self._async_get_credentials()
-        return await self._cloud_client.update_shadow(client_id, desired, creds)
+        try:
+            return await self._cloud_client.update_shadow(client_id, desired, creds)
+        except ModernFormsAuthorizationError:
+            self._cached_creds = None
+            creds = await self._async_get_credentials(force_refresh=True)
+            return await self._cloud_client.update_shadow(client_id, desired, creds)
 
     async def async_initialize_devices(self) -> None:
         """Create and prime a coordinator for every device in ``entry.data['devices']``."""
         devices_cfg: dict[str, dict[str, Any]] = dict(
             self.entry.data.get(CONF_DEVICES) or {}
         )
+        auth_error: ModernFormsAuthError | None = None
+
         for client_id, info in devices_cfg.items():
             name = str(info.get(CONF_DEVICE_NAME) or client_id)
             host = info.get(CONF_HOST) or None
@@ -158,6 +236,14 @@ class ModernFormsHub:
             )
             try:
                 await coordinator.async_config_entry_first_refresh()
+            except ConfigEntryAuthFailed as err:
+                auth_error = (
+                    err.__cause__
+                    if isinstance(err.__cause__, ModernFormsAuthError)
+                    else ModernFormsAuthError(str(err))
+                )
+                await coordinator.async_shutdown()
+                continue
             except Exception as err:
                 _LOGGER.warning(
                     "Initial refresh failed for %s (%s): %s; attempting cloud shadow bootstrap",
@@ -173,6 +259,17 @@ class ModernFormsHub:
                         device_name=name,
                         mac_address=mac,
                     )
+                    coordinator.mark_cloud_bootstrap(shadow)
+                except ModernFormsAuthError as auth_err:
+                    auth_error = auth_err
+                    _LOGGER.warning(
+                        "Cloud shadow bootstrap auth failed for %s (%s): %s",
+                        name,
+                        client_id,
+                        auth_err,
+                    )
+                    await coordinator.async_shutdown()
+                    continue
                 except Exception as cloud_err:
                     _LOGGER.warning(
                         "Cloud shadow bootstrap also failed for %s (%s): %s; skipping until next reload",
@@ -185,6 +282,18 @@ class ModernFormsHub:
 
             self.attach_coordinator(coordinator)
 
+        if devices_cfg and not self.coordinators:
+            if auth_error is not None:
+                raise ConfigEntryAuthFailed(
+                    f"Modern Forms authentication failed: {auth_error}"
+                ) from auth_error
+            raise ConfigEntryNotReady(
+                "Could not initialize any Modern Forms devices; retrying"
+            )
+
+        if auth_error is not None:
+            self.handle_auth_error(auth_error)
+
     @callback
     def attach_coordinator(self, coordinator: ModernFormsDataUpdateCoordinator) -> None:
         """Register a fan coordinator on the shared MQTT push client."""
@@ -193,7 +302,13 @@ class ModernFormsHub:
             self._unsubscribers.pop(client_id)()
 
         def _handle_doc(doc: ShadowDocument) -> None:
-            self.hass.async_create_task(coordinator.async_handle_cloud_push(doc))
+            if self._stopping:
+                return
+            task = self.hass.async_create_task(
+                coordinator.async_handle_cloud_push(doc)
+            )
+            self._push_tasks.add(task)
+            task.add_done_callback(self._push_tasks.discard)
 
         self.coordinators[client_id] = coordinator
         self._unsubscribers[client_id] = self._push.register_device(
@@ -213,14 +328,25 @@ class ModernFormsHub:
         self._notify_status_listeners()
 
     @callback
+    def _on_token_refresh(self, tokens: AuthTokens) -> None:
+        """Persist Cognito tokens rotated by the MQTT push supervisor."""
+        self._refresh_token = tokens.refresh_token
+        self._cognito_username = tokens.cognito_username
+        self._persist_refresh_token_if_changed()
+
+    @callback
     def _on_connection_change(self, connected: bool, error: str | None) -> None:
         self._is_connected = connected
         self._last_error = error
-        self._refresh_token = self._push.refresh_token or self._refresh_token
-        self._persist_refresh_token_if_changed()
         for coordinator in list(self.coordinators.values()):
             coordinator.set_cloud_push_active(connected)
         self._notify_status_listeners()
+
+    @callback
+    def handle_auth_error(self, error: ModernFormsAuthError) -> None:
+        """Invalidate cached credentials and start HA reauth while keeping LAN active."""
+        self._cached_creds = None
+        self._on_auth_error(error)
 
     @callback
     def _on_auth_error(self, error: ModernFormsAuthError) -> None:
@@ -239,7 +365,10 @@ class ModernFormsHub:
     def _persist_refresh_token_if_changed(self) -> None:
         if (
             self._refresh_token
-            and self._refresh_token != self.entry.data.get(CONF_REFRESH_TOKEN)
+            and (
+                self._refresh_token != self.entry.data.get(CONF_REFRESH_TOKEN)
+                or self._cognito_username != self.entry.data.get(CONF_COGNITO_USERNAME)
+            )
         ):
             new_data = dict(self.entry.data)
             new_data[CONF_REFRESH_TOKEN] = self._refresh_token
@@ -252,21 +381,25 @@ class ModernFormsHub:
 
     async def async_stop(self) -> None:
         """Stop MQTT push and shut down all fan coordinators cleanly."""
+        self._stopping = True
         self._unsub_conn()
         self._unsub_auth()
+        self._unsub_token()
         await self._push.stop()
-        self._refresh_token = self._push.refresh_token or self._refresh_token
         self._persist_refresh_token_if_changed()
         self._is_connected = False
         for unsub in list(self._unsubscribers.values()):
             unsub()
         self._unsubscribers.clear()
+
+        pending_tasks = list(self._push_tasks)
+        for task in pending_tasks:
+            task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+        self._push_tasks.clear()
+
         for coordinator in list(self.coordinators.values()):
-            coordinator.set_cloud_push_active(False)
             await coordinator.async_shutdown()
         self.coordinators.clear()
         self._notify_status_listeners()
-
-
-# Backwards-compatible alias for any callers importing the previous name.
-ModernFormsCloudHub = ModernFormsHub

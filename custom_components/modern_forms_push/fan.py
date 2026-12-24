@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, override
 
 from aiomodernforms.const import FAN_POWER_OFF, FAN_POWER_ON
 
 from homeassistant.components.fan import FanEntity, FanEntityFeature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util.percentage import (
     percentage_to_ranged_value,
@@ -112,15 +113,24 @@ class ModernFormsFanEntity(FanEntity, ModernFormsDeviceEntity):
         """Set the direction of the fan."""
         await self.coordinator.async_control_fan(direction=direction)
 
+    def _validate_preset_mode(self, preset_mode: str) -> None:
+        valid_modes = self._attr_preset_modes or ()
+        if preset_mode not in valid_modes:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_preset_mode",
+                translation_placeholders={"preset_mode": preset_mode},
+            )
+
     @modernforms_exception_handler
     @override
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set the preset mode of the fan."""
+        self._validate_preset_mode(preset_mode)
         await self.coordinator.async_control_fan(
             wind=preset_mode == PRESET_MODE_BREEZE
         )
 
-    @modernforms_exception_handler
     @override
     async def async_set_percentage(self, percentage: int) -> None:
         """Set the speed percentage of the fan."""
@@ -139,12 +149,16 @@ class ModernFormsFanEntity(FanEntity, ModernFormsDeviceEntity):
     ) -> None:
         """Turn on the fan."""
         del kwargs
+        if percentage == 0:
+            await self.coordinator.async_control_fan(on=FAN_POWER_OFF)
+            return
         data: dict[str, Any] = {OPT_ON: FAN_POWER_ON}
-        if percentage:
-            data[OPT_SPEED] = round(
+        if percentage is not None:
+            data[OPT_SPEED] = math.ceil(
                 percentage_to_ranged_value(self.SPEED_RANGE, percentage)
             )
         if preset_mode is not None:
+            self._validate_preset_mode(preset_mode)
             data[OPT_WIND] = preset_mode == PRESET_MODE_BREEZE
         await self.coordinator.async_control_fan(**data)
 

@@ -15,11 +15,14 @@ _NAME_SEPARATORS = " -_"
 
 def strip_device_name_prefix(device_name: str, name: str) -> str | None:
     """Strip a leading device-name prefix so has_entity_name doesn't duplicate it."""
-    if not device_name or not name.lower().startswith(device_name.lower()):
-        return name
-    rest = name[len(device_name) :]
+    stripped = name.strip()
+    if not stripped:
+        return None
+    if not device_name or not stripped.lower().startswith(device_name.lower()):
+        return stripped
+    rest = stripped[len(device_name) :]
     if rest and rest[0] not in _NAME_SEPARATORS:
-        return name
+        return stripped
     return rest.lstrip(_NAME_SEPARATORS) or None
 
 
@@ -33,11 +36,9 @@ class ModernFormsDeviceEntity(CoordinatorEntity[ModernFormsDataUpdateCoordinator
         *,
         entry_id: str,
         coordinator: ModernFormsDataUpdateCoordinator,
-        enabled_default: bool = True,
     ) -> None:
         """Initialize the Modern Forms entity."""
         super().__init__(coordinator)
-        self._attr_enabled_default = enabled_default
         self._entry_id = entry_id
 
     @property

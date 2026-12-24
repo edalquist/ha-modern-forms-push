@@ -8,13 +8,13 @@ import logging
 import re
 from typing import Any, override
 
-from aiomodernforms import ModernFormsConnectionError, ModernFormsDevice
+from aiomodernforms import ModernFormsDevice, ModernFormsError
 from aiomodernforms_cloud import (
     CloudConfig,
     ModernFormsAuthError,
     ModernFormsCloudAuth,
     ModernFormsCloudClient,
-    ModernFormsConnectionError as CloudConnectionError,
+    ModernFormsCloudError,
 )
 import probatio
 from zeroconf import IPVersion, ServiceStateChange
@@ -49,10 +49,14 @@ from .const import (
     DEFAULT_ZEROCONF_SCAN_SECONDS,
     DOMAIN,
 )
+from .shadow_merge import normalize_client_id
 
 _LOGGER = logging.getLogger(__name__)
 _EASYLINK_SERVICE_TYPE = "_easylink._tcp.local."
-_MAC_SUFFIX_RE = re.compile(r"([0-9A-Fa-f]{6,12})$")
+_KNOWN_PREFIX_MAC_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:mf_fan|mf|wac)[_-]?([0-9A-Fa-f][0-9A-Fa-f:-]{4,16}[0-9A-Fa-f])$",
+    re.IGNORECASE,
+)
 
 ACCOUNT_SCHEMA = probatio.Schema(
     {
@@ -63,14 +67,38 @@ ACCOUNT_SCHEMA = probatio.Schema(
 REAUTH_SCHEMA = probatio.Schema({probatio.Required(CONF_PASSWORD): str})
 
 
+def _extract_zeroconf_mac(properties: Mapping[Any, Any] | None) -> str:
+    """Case-insensitively extract the MAC TXT property from Zeroconf properties."""
+    if not properties:
+        return ""
+    for key, value in properties.items():
+        key_str = key.decode("utf-8", errors="ignore") if isinstance(key, bytes) else str(key)
+        if key_str.lower() == CONF_MAC and value:
+            if isinstance(value, bytes):
+                return value.decode("utf-8", errors="ignore").strip()
+            return str(value).strip()
+    return ""
+
+
 def _extract_mac_suffix(service_name: str) -> str | None:
+    """Extract a MAC suffix only from known Modern Forms / EasyLink service names."""
     short = service_name.removesuffix(f".{_EASYLINK_SERVICE_TYPE}").removesuffix(".")
-    if "MF_" in short:
-        return short.split("MF_", 1)[1].upper()
-    match = _MAC_SUFFIX_RE.search(short.replace(":", "").replace("-", ""))
+    match = _KNOWN_PREFIX_MAC_RE.search(short)
     if match:
-        return match.group(1).upper()
+        mac = match.group(1).replace(":", "").replace("-", "").upper()
+        if 6 <= len(mac) <= 12:
+            return mac
     return None
+
+
+def _probed_device_matches(client_id: str, device: ModernFormsDevice) -> bool:
+    """Verify a locally probed fan matches the target AWS IoT ``client_id``."""
+    probed_cid = normalize_client_id(
+        device.info.client_id, device.info.mac_address
+    )
+    if not probed_cid:
+        return True
+    return probed_cid.upper() == client_id.strip().upper()
 
 
 async def _async_discover_lan_ips(
@@ -100,21 +128,36 @@ async def _async_discover_lan_ips(
         )
         try:
             await asyncio.sleep(timeout)
-            for name in sorted(service_names):
+
+            async def _probe_service(name: str) -> tuple[str | None, str | None]:
                 info = AsyncServiceInfo(_EASYLINK_SERVICE_TYPE, name)
                 loaded = await info.async_request(aiozc.zeroconf, 1500)
                 if not loaded:
-                    continue
+                    return None, None
                 ipv4 = [
                     addr
                     for addr in info.parsed_addresses(version=IPVersion.V4Only)
                     if not addr.startswith("127.")
                 ]
                 if not ipv4:
-                    continue
-                mac_suffix = _extract_mac_suffix(name)
-                if mac_suffix:
-                    found[mac_suffix] = ipv4[0]
+                    return None, None
+                txt_mac = _extract_zeroconf_mac(getattr(info, "properties", None))
+                mac_hint = (
+                    txt_mac.replace(":", "").replace("-", "").upper()
+                    if txt_mac
+                    else _extract_mac_suffix(name)
+                )
+                return mac_hint, ipv4[0]
+
+            results = await asyncio.gather(
+                *(_probe_service(name) for name in sorted(service_names)),
+                return_exceptions=True,
+            )
+            for res in results:
+                if isinstance(res, tuple):
+                    mac_suffix, ip = res
+                    if mac_suffix and ip:
+                        found[mac_suffix] = ip
         finally:
             await browser.async_cancel()
     except Exception as err:
@@ -156,7 +199,8 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
     @override
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         """Return the options flow for editing local IPs and polling intervals."""
-        return ModernFormsPushOptionsFlow(config_entry)
+        del config_entry
+        return ModernFormsPushOptionsFlow()
 
     @override
     async def async_step_user(
@@ -181,7 +225,7 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
                 cloud_devices = await client.list_devices(email, creds)
             except ModernFormsAuthError:
                 errors["base"] = "invalid_auth"
-            except CloudConnectionError:
+            except ModernFormsCloudError:
                 errors["base"] = "cannot_connect"
             else:
                 lan_ips = await _async_discover_lan_ips(self.hass)
@@ -234,8 +278,11 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
                     device = ModernFormsDevice(host, session=session)
                     try:
                         device = await device.update()
-                    except ModernFormsConnectionError:
+                    except ModernFormsError:
                         errors[field_key] = "cannot_connect"
+                        continue
+                    if not _probed_device_matches(client_id, device):
+                        errors[field_key] = "wrong_device"
                         continue
                     mac = device.info.mac_address or mac
                     name = device.info.device_name or name
@@ -269,7 +316,11 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
                 else info.get(CONF_HOST, "")
             )
             schema_dict[probatio.Optional(field_key, default=default_ip)] = str
-            status = f"auto-matched {default_ip}" if default_ip else "no local IP yet (cloud fallback)"
+            status = (
+                f"auto-matched {default_ip}"
+                if default_ip
+                else "no local IP yet (cloud fallback)"
+            )
             device_lines.append(f"- {name} (`{client_id}`): {status}")
 
         return self.async_show_form(
@@ -288,15 +339,26 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Auto-update a matching fan's local IP on an existing Hub entry."""
         host = discovery_info.host
-        mac = discovery_info.properties.get(CONF_MAC) or ""
+        mac = _extract_zeroconf_mac(discovery_info.properties)
         mac_clean = mac.replace(":", "").replace("-", "").upper()
         name_suffix = _extract_mac_suffix(discovery_info.name) or ""
+
+        unique_hint = (
+            f"MF_{mac_clean}"
+            if mac_clean
+            else f"MF_{name_suffix}"
+            if name_suffix
+            else discovery_info.name
+        )
+        await self.async_set_unique_id(unique_hint)
 
         for entry in self._async_current_entries():
             devices = dict(entry.data.get(CONF_DEVICES) or {})
             for client_id, info in devices.items():
                 cid_suffix = client_id.replace("MF_", "").upper()
-                info_mac = (info.get(CONF_MAC) or "").replace(":", "").replace("-", "").upper()
+                info_mac = (
+                    (info.get(CONF_MAC) or "").replace(":", "").replace("-", "").upper()
+                )
                 matched = (
                     (mac_clean and (mac_clean == cid_suffix or mac_clean == info_mac))
                     or (name_suffix and cid_suffix.endswith(name_suffix))
@@ -310,9 +372,9 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
                         devices[client_id] = updated_info
                         new_data = dict(entry.data)
                         new_data[CONF_DEVICES] = devices
-                        self.hass.config_entries.async_update_entry(entry, data=new_data)
-                        self.hass.async_create_task(
-                            self.hass.config_entries.async_reload(entry.entry_id)
+                        # Update listener handles reloading the hub entry once.
+                        self.hass.config_entries.async_update_entry(
+                            entry, data=new_data
                         )
                     return self.async_abort(reason="already_configured")
 
@@ -332,7 +394,9 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
         """Prompt for password to obtain a fresh Cognito refresh token."""
         assert self._reauth_entry is not None
         email: str = self._reauth_entry.data[CONF_EMAIL]
-        secret_override: str | None = self._reauth_entry.data.get(CONF_CLIENT_SECRET) or None
+        secret_override: str | None = (
+            self._reauth_entry.data.get(CONF_CLIENT_SECRET) or None
+        )
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -347,7 +411,7 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
                 tokens = await auth.authenticate(email, user_input[CONF_PASSWORD])
             except ModernFormsAuthError:
                 errors["base"] = "invalid_auth"
-            except CloudConnectionError:
+            except ModernFormsCloudError:
                 errors["base"] = "cannot_connect"
             else:
                 return self.async_update_reload_and_abort(
@@ -365,12 +429,51 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Allow the user to refresh cloud credentials via Reconfigure."""
+        reconfigure_entry = self._get_reconfigure_entry()
+        email: str = reconfigure_entry.data[CONF_EMAIL]
+        secret_override: str | None = (
+            reconfigure_entry.data.get(CONF_CLIENT_SECRET) or None
+        )
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            session = async_get_clientsession(self.hass)
+            config = (
+                CloudConfig(client_secret=secret_override)
+                if secret_override
+                else CloudConfig()
+            )
+            auth = ModernFormsCloudAuth(config, session=session)
+            try:
+                tokens = await auth.authenticate(email, user_input[CONF_PASSWORD])
+            except ModernFormsAuthError:
+                errors["base"] = "invalid_auth"
+            except ModernFormsCloudError:
+                errors["base"] = "cannot_connect"
+            else:
+                return self.async_update_reload_and_abort(
+                    reconfigure_entry,
+                    data_updates={
+                        CONF_REFRESH_TOKEN: tokens.refresh_token,
+                        CONF_COGNITO_USERNAME: tokens.cognito_username,
+                    },
+                    reason="reconfigure_successful",
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=REAUTH_SCHEMA,
+            description_placeholders={"email": email},
+            errors=errors,
+        )
+
 
 class ModernFormsPushOptionsFlow(OptionsFlow):
     """Edit fan local IPs, sync newly added cloud devices, and tune polling intervals."""
-
-    def __init__(self, config_entry: ConfigEntry) -> None:
-        self._config_entry = config_entry
 
     @override
     async def async_step_init(
@@ -379,9 +482,11 @@ class ModernFormsPushOptionsFlow(OptionsFlow):
         """Show hub options form."""
         devices: dict[str, dict[str, str]] = {
             cid: dict(info)
-            for cid, info in (self._config_entry.data.get(CONF_DEVICES) or {}).items()
+            for cid, info in (self.config_entry.data.get(CONF_DEVICES) or {}).items()
         }
         errors: dict[str, str] = {}
+        refreshed_token: str | None = None
+        refreshed_username: str | None = None
 
         if user_input is not None:
             session = async_get_clientsession(self.hass)
@@ -394,8 +499,11 @@ class ModernFormsPushOptionsFlow(OptionsFlow):
                     device = ModernFormsDevice(host, session=session)
                     try:
                         device = await device.update()
-                    except ModernFormsConnectionError:
+                    except ModernFormsError:
                         errors[field_key] = "cannot_connect"
+                        continue
+                    if not _probed_device_matches(client_id, device):
+                        errors[field_key] = "wrong_device"
                         continue
                     info[CONF_MAC] = device.info.mac_address or info.get(CONF_MAC, "")
                     info[CONF_DEVICE_NAME] = device.info.device_name or info.get(
@@ -405,7 +513,9 @@ class ModernFormsPushOptionsFlow(OptionsFlow):
 
             if not errors and user_input.get(CONF_SYNC_CLOUD_DEVICES):
                 try:
-                    secret_override = self._config_entry.data.get(CONF_CLIENT_SECRET) or None
+                    secret_override = (
+                        self.config_entry.data.get(CONF_CLIENT_SECRET) or None
+                    )
                     config = (
                         CloudConfig(client_secret=secret_override)
                         if secret_override
@@ -414,12 +524,14 @@ class ModernFormsPushOptionsFlow(OptionsFlow):
                     auth = ModernFormsCloudAuth(config, session=session)
                     client = ModernFormsCloudClient(auth, session=session)
                     tokens = await auth.refresh(
-                        self._config_entry.data[CONF_REFRESH_TOKEN],
-                        username=self._config_entry.data[CONF_COGNITO_USERNAME],
+                        self.config_entry.data[CONF_REFRESH_TOKEN],
+                        username=self.config_entry.data[CONF_COGNITO_USERNAME],
                     )
+                    refreshed_token = tokens.refresh_token
+                    refreshed_username = tokens.cognito_username
                     creds = await auth.get_aws_credentials(tokens.id_token)
                     cloud_devices = await client.list_devices(
-                        self._config_entry.data[CONF_EMAIL], creds
+                        self.config_entry.data[CONF_EMAIL], creds
                     )
                     lan_ips = await _async_discover_lan_ips(self.hass)
                     for dev in cloud_devices:
@@ -432,49 +544,79 @@ class ModernFormsPushOptionsFlow(OptionsFlow):
                                 ),
                                 CONF_MAC: "",
                             }
-                except (ModernFormsAuthError, CloudConnectionError):
+                except ModernFormsAuthError:
+                    errors["base"] = "invalid_auth"
+                except ModernFormsCloudError:
                     errors["base"] = "cannot_connect"
 
             if not errors:
-                new_data = dict(self._config_entry.data)
+                new_data = dict(self.config_entry.data)
                 new_data[CONF_DEVICES] = devices
-                self.hass.config_entries.async_update_entry(
-                    self._config_entry, data=new_data
-                )
+                if refreshed_token:
+                    new_data[CONF_REFRESH_TOKEN] = refreshed_token
+                if refreshed_username:
+                    new_data[CONF_COGNITO_USERNAME] = refreshed_username
+                new_options = {
+                    CONF_LOCAL_POLL_INTERVAL: user_input[CONF_LOCAL_POLL_INTERVAL],
+                    CONF_MQTT_HEARTBEAT_INTERVAL: user_input[
+                        CONF_MQTT_HEARTBEAT_INTERVAL
+                    ],
+                    CONF_ENABLE_LOCAL_RECONCILE: user_input[
+                        CONF_ENABLE_LOCAL_RECONCILE
+                    ],
+                }
+                if new_data != dict(self.config_entry.data):
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry,
+                        data=new_data,
+                        options=new_options,
+                    )
                 return self.async_create_entry(
                     title="",
-                    data={
-                        CONF_LOCAL_POLL_INTERVAL: user_input[CONF_LOCAL_POLL_INTERVAL],
-                        CONF_MQTT_HEARTBEAT_INTERVAL: user_input[
-                            CONF_MQTT_HEARTBEAT_INTERVAL
-                        ],
-                        CONF_ENABLE_LOCAL_RECONCILE: user_input[
-                            CONF_ENABLE_LOCAL_RECONCILE
-                        ],
-                    },
+                    data=new_options,
                 )
 
-        options = self._config_entry.options
+        options = self.config_entry.options
+        default_local_poll = (
+            user_input.get(CONF_LOCAL_POLL_INTERVAL, DEFAULT_LOCAL_POLL_INTERVAL)
+            if user_input is not None
+            else options.get(CONF_LOCAL_POLL_INTERVAL, DEFAULT_LOCAL_POLL_INTERVAL)
+        )
+        default_mqtt_hb = (
+            user_input.get(
+                CONF_MQTT_HEARTBEAT_INTERVAL, DEFAULT_MQTT_HEARTBEAT_INTERVAL
+            )
+            if user_input is not None
+            else options.get(
+                CONF_MQTT_HEARTBEAT_INTERVAL, DEFAULT_MQTT_HEARTBEAT_INTERVAL
+            )
+        )
+        default_reconcile = (
+            user_input.get(CONF_ENABLE_LOCAL_RECONCILE, DEFAULT_ENABLE_LOCAL_RECONCILE)
+            if user_input is not None
+            else options.get(
+                CONF_ENABLE_LOCAL_RECONCILE, DEFAULT_ENABLE_LOCAL_RECONCILE
+            )
+        )
+        default_sync = (
+            bool(user_input.get(CONF_SYNC_CLOUD_DEVICES, False))
+            if user_input is not None
+            else False
+        )
         schema_dict: dict[Any, Any] = {
             probatio.Optional(
                 CONF_LOCAL_POLL_INTERVAL,
-                default=options.get(
-                    CONF_LOCAL_POLL_INTERVAL, DEFAULT_LOCAL_POLL_INTERVAL
-                ),
+                default=default_local_poll,
             ): probatio.All(probatio.Coerce(int), probatio.Range(min=2, max=60)),
             probatio.Optional(
                 CONF_MQTT_HEARTBEAT_INTERVAL,
-                default=options.get(
-                    CONF_MQTT_HEARTBEAT_INTERVAL, DEFAULT_MQTT_HEARTBEAT_INTERVAL
-                ),
+                default=default_mqtt_hb,
             ): probatio.All(probatio.Coerce(int), probatio.Range(min=15, max=300)),
             probatio.Optional(
                 CONF_ENABLE_LOCAL_RECONCILE,
-                default=options.get(
-                    CONF_ENABLE_LOCAL_RECONCILE, DEFAULT_ENABLE_LOCAL_RECONCILE
-                ),
+                default=default_reconcile,
             ): bool,
-            probatio.Optional(CONF_SYNC_CLOUD_DEVICES, default=False): bool,
+            probatio.Optional(CONF_SYNC_CLOUD_DEVICES, default=default_sync): bool,
         }
         for client_id, info in devices.items():
             field_key = _device_field_key(
