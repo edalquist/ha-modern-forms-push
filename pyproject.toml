@@ -1,12 +1,12 @@
 [project]
 name = "ha-modern-forms-push"
-version = "0.1.0"
+version = "0.1.1"
 description = "Home Assistant custom integration combining aiomodernforms local control with aiomodernforms-cloud real-time MQTT push"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "aiomodernforms==0.3.2",
-    "aiomodernforms-cloud",
+    "aiomodernforms-cloud==0.1.1",
     "paho-mqtt>=2.1",
 ]
 
@@ -20,9 +20,6 @@ dev = [
 
 [tool.uv]
 package = false
-
-[tool.uv.sources]
-aiomodernforms-cloud = { path = "../aiomodernforms-cloud", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

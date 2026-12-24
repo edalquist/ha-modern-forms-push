@@ -14,7 +14,7 @@ def test_manifest_and_hacs_json() -> None:
     icons = json.loads((COMP / "icons.json").read_text(encoding="utf-8"))
 
     assert manifest["domain"] == "modern_forms_push"
-    assert manifest["version"] == "0.1.0"
+    assert manifest["version"] == "0.1.1"
     assert manifest["config_flow"] is True
     assert manifest["iot_class"] == "cloud_push"
     assert "zeroconf" in manifest["dependencies"]
@@ -22,7 +22,7 @@ def test_manifest_and_hacs_json() -> None:
     assert manifest["documentation"] == "https://github.com/edalquist/ha-modern-forms-push"
     assert manifest["issue_tracker"] == "https://github.com/edalquist/ha-modern-forms-push/issues"
     assert "aiomodernforms==0.3.2" in manifest["requirements"]
-    assert "aiomodernforms-cloud==0.1.0" in manifest["requirements"]
+    assert "aiomodernforms-cloud==0.1.1" in manifest["requirements"]
     keys = list(manifest.keys())
     assert keys[:2] == ["domain", "name"]
     assert keys[2:] == sorted(keys[2:])

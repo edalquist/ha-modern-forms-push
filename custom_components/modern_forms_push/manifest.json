@@ -12,10 +12,10 @@
   "loggers": ["aiomodernforms", "aiomodernforms_cloud"],
   "requirements": [
     "aiomodernforms==0.3.2",
-    "aiomodernforms-cloud==0.1.0",
+    "aiomodernforms-cloud==0.1.1",
     "paho-mqtt>=2.1"
   ],
-  "version": "0.1.0",
+  "version": "0.1.1",
   "zeroconf": [
     {
       "name": "wac*",

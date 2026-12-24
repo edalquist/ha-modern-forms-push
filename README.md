@@ -37,8 +37,6 @@ targeting **Home Assistant `2026.12.0+`** (tested on `2026.12.3`) that combines:
 
 Copy `custom_components/modern_forms_push` into your Home Assistant `<config>/custom_components/` directory, restart Home Assistant, and follow step 4 above.
 
-> **Note:** Until `aiomodernforms-cloud` is published to PyPI, ensure it is installed in your HA Python environment or update `manifest.json` `requirements` to point at a tagged Git URL (`git+https://github.com/edalquist/aiomodernforms-cloud.git@v0.1.0#aiomodernforms-cloud==0.1.0`).
-
 ## Running Tests
 
 ```bash

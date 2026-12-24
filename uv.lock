@@ -173,26 +173,15 @@ wheels = [
 
 [[package]]
 name = "aiomodernforms-cloud"
-version = "0.1.0"
-source = { editable = "../aiomodernforms-cloud" }
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
     { name = "paho-mqtt" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiohttp", specifier = ">=3.9" },
-    { name = "paho-mqtt", specifier = ">=2.1" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "mypy", specifier = ">=1.13" },
-    { name = "pytest", specifier = ">=8.0" },
-    { name = "pytest-asyncio", specifier = ">=0.24" },
-    { name = "pytest-cov", specifier = ">=5.0" },
-    { name = "ruff", specifier = ">=0.8" },
+sdist = { url = "https://files.pythonhosted.org/packages/b7/70/b90693d0165c96a04fd616a1ccba5e7b27dc38bb262b4e598945f545130b/aiomodernforms_cloud-0.1.1.tar.gz", hash = "sha256:cc5928e4bb9179746be4c159e2b8507f108bb562048790b53b4c7347b3b8b8f0", size = 140883, upload-time = "2026-12-24T16:49:15.62Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f9/ba/55c3c0a565434175468e2287fc21117e8e5366badab2b590ba3fa251a70e/aiomodernforms_cloud-0.1.1-py3-none-any.whl", hash = "sha256:50bc7cd1495924f4c3dc8c6effb4017d9ad6588a80e983363a842d91015bfcbd", size = 27834, upload-time = "2026-12-24T16:49:14.288Z" },
 ]
 
 [[package]]
@@ -381,7 +370,7 @@ wheels = [
 
 [[package]]
 name = "ha-modern-forms-push"
-version = "0.1.0"
+version = "0.1.1"
 source = { virtual = "." }
 dependencies = [
     { name = "aiomodernforms" },
@@ -400,7 +389,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiomodernforms", specifier = "==0.3.2" },
-    { name = "aiomodernforms-cloud", editable = "../aiomodernforms-cloud" },
+    { name = "aiomodernforms-cloud", specifier = "==0.1.1" },
     { name = "paho-mqtt", specifier = ">=2.1" },
 ]
 
