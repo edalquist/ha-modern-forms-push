@@ -11,7 +11,7 @@
   "issue_tracker": "https://github.com/edalquist/ha-modern-forms-push/issues",
   "loggers": ["aiomodernforms", "aiomodernforms_cloud"],
   "requirements": [
-    "aiomodernforms==0.3.2",
+    "aiomodernforms>=0.3.1,<0.4",
     "aiomodernforms-cloud==0.1.1",
     "paho-mqtt>=2.1"
   ],

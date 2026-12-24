@@ -137,7 +137,7 @@
       "message": "Error communicating with the Modern Forms device"
     },
     "invalid_preset_mode": {
-      "message": "Invalid preset mode '{preset_mode}'"
+      "message": "Invalid preset mode {preset_mode}"
     },
     "invalid_response": {
       "message": "Invalid response from the Modern Forms device"

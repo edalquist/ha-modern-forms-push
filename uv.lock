@@ -388,7 +388,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aiomodernforms", specifier = "==0.3.2" },
+    { name = "aiomodernforms", specifier = ">=0.3.1,<0.4" },
     { name = "aiomodernforms-cloud", specifier = "==0.1.1" },
     { name = "paho-mqtt", specifier = ">=2.1" },
 ]

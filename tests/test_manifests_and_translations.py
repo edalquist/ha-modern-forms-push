@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import struct
 
 ROOT = Path(__file__).resolve().parent.parent
 COMP = ROOT / "custom_components" / "modern_forms_push"
@@ -21,7 +22,7 @@ def test_manifest_and_hacs_json() -> None:
     assert manifest["codeowners"] == ["@edalquist"]
     assert manifest["documentation"] == "https://github.com/edalquist/ha-modern-forms-push"
     assert manifest["issue_tracker"] == "https://github.com/edalquist/ha-modern-forms-push/issues"
-    assert "aiomodernforms==0.3.2" in manifest["requirements"]
+    assert "aiomodernforms>=0.3.1,<0.4" in manifest["requirements"]
     assert "aiomodernforms-cloud==0.1.1" in manifest["requirements"]
     keys = list(manifest.keys())
     assert keys[:2] == ["domain", "name"]
@@ -57,6 +58,10 @@ def test_strings_and_translations_resolved() -> None:
     data = json.loads(strings_text)
     assert data == json.loads(en_text)
 
+    # No single-quoted placeholders (hassfest rejects them).
+    assert re.search(r"'\{[a-zA-Z0-9_]+\}'", strings_text) is None
+    assert re.search(r"'\{[a-zA-Z0-9_]+\}'", en_text) is None
+
     # MF-19: options.error and wrong_device keys present
     assert set(data["options"]["error"]) >= {
         "cannot_connect",
@@ -89,3 +94,12 @@ def test_no_plaintext_app_constants() -> None:
         content = path.read_text(encoding="utf-8")
         for marker in forbidden:
             assert marker not in content, f"Plaintext constant leaked in {path}"
+
+
+def test_brand_icons_valid_png_dimensions() -> None:
+    brand_dir = COMP / "brand"
+    for name, expected_size in (("icon.png", (256, 256)), ("icon@2x.png", (512, 512))):
+        data = (brand_dir / name).read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height = struct.unpack(">II", data[16:24])
+        assert (width, height) == expected_size

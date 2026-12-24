@@ -3,7 +3,7 @@
 A HACS-compatible Home Assistant custom integration (`modern_forms_push`)
 targeting **Home Assistant `2026.12.0+`** (tested on `2026.12.3`) that combines:
 
-- **[`aiomodernforms==0.3.2`](https://github.com/wonderslug/aiomodernforms)** for local LAN control and polling.
+- **[`aiomodernforms`](https://github.com/wonderslug/aiomodernforms)** (`>=0.3.1,<0.4`) for local LAN control and polling.
 - **`aiomodernforms-cloud`** for real-time AWS IoT Core MQTT-over-WSS push updates.
 
 ## Architecture Highlights
