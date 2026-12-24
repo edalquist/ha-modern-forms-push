@@ -15,7 +15,7 @@ def test_manifest_and_hacs_json() -> None:
     icons = json.loads((COMP / "icons.json").read_text(encoding="utf-8"))
 
     assert manifest["domain"] == "modern_forms_push"
-    assert manifest["version"] == "0.1.1"
+    assert manifest["version"] == "0.1.2"
     assert manifest["config_flow"] is True
     assert manifest["iot_class"] == "cloud_push"
     assert "zeroconf" in manifest["dependencies"]
