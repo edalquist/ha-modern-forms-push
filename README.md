@@ -26,12 +26,18 @@ targeting **Home Assistant `2026.12.0+`** (tested on `2026.12.3`) that combines:
 
 ### Install via HACS (Recommended)
 
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=edalquist&repository=ha-modern-forms-push&category=integration)
+
+Or add manually:
+
 1. In Home Assistant, open **HACS → ⋮ → Custom repositories**.
 2. Add `https://github.com/edalquist/ha-modern-forms-push` with category **Integration**.
 3. Find **Modern Forms Push** in HACS, click **Download**, and restart Home Assistant.
 4. Go to **Settings → Devices & Services → Add Integration → Modern Forms Push**:
    - Sign in once with your Modern Forms **email** and **password** — all fans on your account are discovered automatically.
    - Review or confirm each fan's local IP address (Zeroconf auto-fills them when mDNS is available on the HA host network).
+
+   [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=modern_forms_push)
 
 ### Manual Install
 
