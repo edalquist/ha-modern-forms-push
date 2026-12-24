@@ -192,9 +192,11 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
     @property
     def device_name(self) -> str:
         """Return the fan's configured/display name."""
+        if self._device_name and self._device_name != self._client_id:
+            return self._device_name
         if self.data is not None and self.data.info.device_name:
             return self.data.info.device_name
-        return self._device_name
+        return self._device_name or self._client_id
 
     @property
     def device_identifier(self) -> str:

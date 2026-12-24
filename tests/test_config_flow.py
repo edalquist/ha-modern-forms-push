@@ -131,7 +131,7 @@ async def test_devices_step_rejects_wrong_device_and_handles_modernforms_error_m
         }
     }
 
-    field_key = "Office (MF_0CDC7EE1AAE4)"
+    field_key = "Office (MF_0CDC7EE1AAE4) — Local IP"
     res_wrong = await flow.async_step_devices({field_key: "192.168.1.99"})
     assert res_wrong["type"] == "form"
     assert res_wrong["errors"][field_key] == "wrong_device"
@@ -175,7 +175,7 @@ async def test_devices_step_rejects_empty_probed_identity_mf2_06(
         }
     }
 
-    field_key = "Office (MF_0CDC7EE1AAE4)"
+    field_key = "Office (MF_0CDC7EE1AAE4) — Local IP"
     res = await flow.async_step_devices({field_key: "192.168.1.55"})
     assert res["type"] == "form"
     assert res["errors"][field_key] == "wrong_device"
@@ -310,7 +310,7 @@ async def test_options_flow_persists_rotated_token_single_reload_and_error_handl
             CONF_MQTT_HEARTBEAT_INTERVAL: 90,
             CONF_ENABLE_LOCAL_RECONCILE: False,
             CONF_SYNC_CLOUD_DEVICES: True,
-            "Office (MF_0CDC7EE1AAE4)": "",
+            "Office (MF_0CDC7EE1AAE4) — Local IP": "",
         }
     )
     assert err_res["type"] == "form"
@@ -328,7 +328,7 @@ async def test_options_flow_persists_rotated_token_single_reload_and_error_handl
             CONF_MQTT_HEARTBEAT_INTERVAL: 90,
             CONF_ENABLE_LOCAL_RECONCILE: False,
             CONF_SYNC_CLOUD_DEVICES: True,
-            "Office (MF_0CDC7EE1AAE4)": "",
+            "Office (MF_0CDC7EE1AAE4) — Local IP": "",
         }
     )
     await asyncio.sleep(0)
@@ -449,3 +449,132 @@ async def test_discover_lan_ips_probes_concurrently_and_reads_txt_mac_mf31(
         "0CDC7EE1AAE4": "192.168.1.50",
         "AABBCC": "192.168.1.51",
     }
+
+
+async def test_devices_and_options_allow_editing_name_and_catch_invalid_host(
+    monkeypatch,
+) -> None:
+    from custom_components.modern_forms_push.coordinator import (
+        ModernFormsDataUpdateCoordinator,
+    )
+
+    class FakeLocalDevice:
+        def __init__(self, host: str, session: Any = None) -> None:
+            del session
+            self.host = host
+            self.info = Device(
+                info_data={
+                    "clientId": "MF_0CDC7EE1AAE4",
+                    "mac": "0C:DC:7E:E1:AA:E4",
+                    "deviceName": "Firmware Name",
+                },
+                state_data={},
+                generation=Generation.GEN1_2,
+            ).info
+
+        async def update(self) -> Any:
+            if " " in self.host:
+                raise ValueError(f"Host {self.host!r} cannot contain ' '")
+            return self
+
+    monkeypatch.setattr(
+        "custom_components.modern_forms_push.config_flow.ModernFormsDevice",
+        FakeLocalDevice,
+    )
+
+    hass = HomeAssistant()
+    flow = ModernFormsPushFlowHandler()
+    flow.hass = hass
+    flow._email = "user@example.com"
+    flow._refresh_token = "ref-1"
+    flow._cognito_username = "uuid-1"
+    flow._discovered_devices = {
+        "MF_0CDC7EE1AAE4": {
+            CONF_CLIENT_ID: "MF_0CDC7EE1AAE4",
+            CONF_DEVICE_NAME: "Hendrik's Room",
+            CONF_HOST: "192.168.16.12",
+            CONF_MAC: "",
+        }
+    }
+
+    name_key = "Hendrik's Room (MF_0CDC7EE1AAE4) — Name"
+    host_key = "Hendrik's Room (MF_0CDC7EE1AAE4) — Local IP"
+
+    # Invalid host (ValueError from yarl) returns invalid_host and preserves inputs
+    bad_res = await flow.async_step_devices(
+        {name_key: "Kids Bedroom", host_key: "Hendrik's Room"}
+    )
+    assert bad_res["type"] == "form"
+    assert bad_res["errors"][host_key] == "invalid_host"
+    bad_defaults = {k.schema: k.default for k in bad_res["data_schema"].schema}
+    assert bad_defaults[name_key] == "Kids Bedroom"
+    assert bad_defaults[host_key] == "Hendrik's Room"
+
+    # Valid host + custom name persists custom name (not overwritten by firmware name)
+    ok_res = await flow.async_step_devices(
+        {name_key: "Kids Bedroom", host_key: "192.168.16.12"}
+    )
+    assert ok_res["type"] == "create_entry"
+    saved = ok_res["data"][CONF_DEVICES]["MF_0CDC7EE1AAE4"]
+    assert saved[CONF_DEVICE_NAME] == "Kids Bedroom"
+    assert saved[CONF_HOST] == "192.168.16.12"
+    assert saved[CONF_MAC] == "0C:DC:7E:E1:AA:E4"
+
+    # Coordinator prefers configured display name over firmware device_name
+    entry = ConfigEntry(entry_id="hub-1", data=ok_res["data"])
+    hub = ModernFormsHub(hass, entry)
+    coord = ModernFormsDataUpdateCoordinator(
+        hass,
+        entry,
+        hub=hub,
+        client_id="MF_0CDC7EE1AAE4",
+        device_name="Kids Bedroom",
+        host="192.168.16.12",
+    )
+    coord.data = Device(
+        info_data={"clientId": "MF_0CDC7EE1AAE4", "deviceName": "Firmware Name"},
+        state_data={},
+        generation=Generation.GEN1_2,
+    )
+    assert coord.device_name == "Kids Bedroom"
+
+    # Options flow catches invalid_host and preserves edited name/host on re-render
+    entry.runtime_data = hub
+    entry.add_update_listener(_async_update_options)
+    opt_flow = ModernFormsPushFlowHandler.async_get_options_flow(entry)
+    opt_flow.hass = hass
+    opt_flow.config_entry = entry
+
+    opt_name_key = "Kids Bedroom (MF_0CDC7EE1AAE4) — Name"
+    opt_host_key = "Kids Bedroom (MF_0CDC7EE1AAE4) — Local IP"
+    opt_bad = await opt_flow.async_step_init(
+        {
+            CONF_LOCAL_POLL_INTERVAL: 5,
+            CONF_MQTT_HEARTBEAT_INTERVAL: 60,
+            CONF_ENABLE_LOCAL_RECONCILE: True,
+            CONF_SYNC_CLOUD_DEVICES: False,
+            opt_name_key: "Guest Room",
+            opt_host_key: "Bad Host",
+        }
+    )
+    assert opt_bad["type"] == "form"
+    assert opt_bad["errors"][opt_host_key] == "invalid_host"
+    opt_bad_defaults = {k.schema: k.default for k in opt_bad["data_schema"].schema}
+    assert opt_bad_defaults[opt_name_key] == "Guest Room"
+    assert opt_bad_defaults[opt_host_key] == "Bad Host"
+
+    # Valid rename in options flow persists CONF_DEVICE_NAME and triggers reload
+    opt_ok = await opt_flow.async_step_init(
+        {
+            CONF_LOCAL_POLL_INTERVAL: 5,
+            CONF_MQTT_HEARTBEAT_INTERVAL: 60,
+            CONF_ENABLE_LOCAL_RECONCILE: True,
+            CONF_SYNC_CLOUD_DEVICES: False,
+            opt_name_key: "Guest Room",
+            opt_host_key: "192.168.16.12",
+        }
+    )
+    await asyncio.sleep(0)
+    assert opt_ok["type"] == "create_entry"
+    assert entry.data[CONF_DEVICES]["MF_0CDC7EE1AAE4"][CONF_DEVICE_NAME] == "Guest Room"
+    assert hass.config_entries.reloaded == ["hub-1"]

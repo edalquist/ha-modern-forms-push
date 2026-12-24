@@ -10,6 +10,7 @@
     "error": {
       "cannot_connect": "Failed to connect",
       "invalid_auth": "Invalid authentication",
+      "invalid_host": "Invalid IP address or hostname",
       "wrong_device": "The IP address belongs to a different Modern Forms fan"
     },
     "flow_title": "{name}",
@@ -27,8 +28,8 @@
         }
       },
       "devices": {
-        "title": "Confirm discovered fans and local IPs",
-        "description": "Found {count} fan(s) on your account. Enter or verify each fan's local IP address for local-first control and pure-local fail-safe fallback. Leave blank to bootstrap over cloud push/shadow until a local IP is provided.\n\n{devices_list}"
+        "title": "Confirm discovered fans",
+        "description": "Found {count} fan(s) on your account. Confirm or edit each fan's name and local IP address for local-first control and pure-local fail-safe fallback. Leave Local IP blank to bootstrap over cloud push/shadow until a local IP is provided.\n\n{devices_list}"
       },
       "reauth_confirm": {
         "title": "Re-authenticate Modern Forms Push",
@@ -56,12 +57,13 @@
     "error": {
       "cannot_connect": "Failed to connect",
       "invalid_auth": "Invalid authentication",
+      "invalid_host": "Invalid IP address or hostname",
       "wrong_device": "The IP address belongs to a different Modern Forms fan"
     },
     "step": {
       "init": {
         "title": "Modern Forms Push options",
-        "description": "Adjust polling intervals, sync newly added fans from your account, or update local LAN IP addresses for your fans.",
+        "description": "Adjust polling intervals, sync newly added fans from your account, or update fan names and local LAN IP addresses.",
         "data": {
           "local_poll_interval": "Local fallback poll interval (seconds)",
           "mqtt_heartbeat_interval": "Cloud push heartbeat interval (seconds)",

@@ -200,11 +200,21 @@ async def _async_fetch_shadow_hints(
     return hints
 
 
-def _device_field_key(client_id: str, name: str) -> str:
-    """Return a human-friendly form field label containing both name and ID."""
+def _device_label(client_id: str, name: str) -> str:
+    """Return a human-friendly device label containing both name and ID."""
     if name and name != client_id:
         return f"{name} ({client_id})"
     return client_id
+
+
+def _device_name_field_key(client_id: str, name: str) -> str:
+    """Return the form field key for a fan's display name."""
+    return f"{_device_label(client_id, name)} — Name"
+
+
+def _device_host_field_key(client_id: str, name: str) -> str:
+    """Return the form field key for a fan's local IP or hostname."""
+    return f"{_device_label(client_id, name)} — Local IP"
 
 
 class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
@@ -306,25 +316,40 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[cal
             session = async_get_clientsession(self.hass)
             final_devices: dict[str, dict[str, str]] = {}
             for client_id, info in self._discovered_devices.items():
-                name = info.get(CONF_DEVICE_NAME, client_id)
-                field_key = _device_field_key(client_id, name)
-                host = str(user_input.get(field_key) or "").strip()
+                stored_name = info.get(CONF_DEVICE_NAME, client_id)
+                name_key = _device_name_field_key(client_id, stored_name)
+                host_key = _device_host_field_key(client_id, stored_name)
+                entered_name = (
+                    str(user_input.get(name_key) or "").strip()
+                    if name_key in user_input
+                    else stored_name
+                )
+                host = str(user_input.get(host_key) or "").strip()
                 mac = info.get(CONF_MAC, "")
                 if host:
                     device = ModernFormsDevice(host, session=session)
                     try:
                         device = await device.update()
+                    except ValueError:
+                        errors[host_key] = "invalid_host"
+                        continue
                     except ModernFormsError:
-                        errors[field_key] = "cannot_connect"
+                        errors[host_key] = "cannot_connect"
                         continue
                     if not _probed_device_matches(client_id, device):
-                        errors[field_key] = "wrong_device"
+                        errors[host_key] = "wrong_device"
                         continue
                     mac = device.info.mac_address or mac
-                    name = device.info.device_name or name
+                    resolved_name = (
+                        entered_name
+                        if (entered_name and entered_name != client_id)
+                        else (device.info.device_name or stored_name or client_id)
+                    )
+                else:
+                    resolved_name = entered_name or stored_name or client_id
                 final_devices[client_id] = {
                     CONF_CLIENT_ID: client_id,
-                    CONF_DEVICE_NAME: name,
+                    CONF_DEVICE_NAME: resolved_name,
                     CONF_HOST: host,
                     CONF_MAC: mac,
                 }
@@ -344,20 +369,27 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[cal
         schema_dict: dict[Any, Any] = {}
         device_lines: list[str] = []
         for client_id, info in self._discovered_devices.items():
-            name = info.get(CONF_DEVICE_NAME, client_id)
-            field_key = _device_field_key(client_id, name)
+            stored_name = info.get(CONF_DEVICE_NAME, client_id)
+            name_key = _device_name_field_key(client_id, stored_name)
+            host_key = _device_host_field_key(client_id, stored_name)
+            default_name = (
+                str(user_input.get(name_key) or "")
+                if user_input is not None and name_key in user_input
+                else stored_name
+            )
             default_ip = (
-                str(user_input.get(field_key) or "")
+                str(user_input.get(host_key) or "")
                 if user_input is not None
                 else info.get(CONF_HOST, "")
             )
-            schema_dict[probatio.Optional(field_key, default=default_ip)] = str
+            schema_dict[probatio.Optional(name_key, default=default_name)] = str
+            schema_dict[probatio.Optional(host_key, default=default_ip)] = str
             status = (
                 f"auto-matched {default_ip}"
                 if default_ip
                 else "no local IP yet (cloud fallback)"
             )
-            device_lines.append(f"- {name} (`{client_id}`): {status}")
+            device_lines.append(f"- {stored_name} (`{client_id}`): {status}")
 
         return self.async_show_form(
             step_id="devices",
@@ -529,24 +561,36 @@ class ModernFormsPushOptionsFlow(OptionsFlow):
         if user_input is not None:
             session = async_get_clientsession(self.hass)
             for client_id, info in devices.items():
-                field_key = _device_field_key(
-                    client_id, info.get(CONF_DEVICE_NAME, client_id)
+                stored_name = info.get(CONF_DEVICE_NAME, client_id)
+                name_key = _device_name_field_key(client_id, stored_name)
+                host_key = _device_host_field_key(client_id, stored_name)
+                entered_name = (
+                    str(user_input.get(name_key) or "").strip()
+                    if name_key in user_input
+                    else stored_name
                 )
-                host = str(user_input.get(field_key) or "").strip()
+                host = str(user_input.get(host_key) or "").strip()
                 if host:
                     device = ModernFormsDevice(host, session=session)
                     try:
                         device = await device.update()
+                    except ValueError:
+                        errors[host_key] = "invalid_host"
+                        continue
                     except ModernFormsError:
-                        errors[field_key] = "cannot_connect"
+                        errors[host_key] = "cannot_connect"
                         continue
                     if not _probed_device_matches(client_id, device):
-                        errors[field_key] = "wrong_device"
+                        errors[host_key] = "wrong_device"
                         continue
                     info[CONF_MAC] = device.info.mac_address or info.get(CONF_MAC, "")
-                    info[CONF_DEVICE_NAME] = device.info.device_name or info.get(
-                        CONF_DEVICE_NAME, client_id
+                    info[CONF_DEVICE_NAME] = (
+                        entered_name
+                        if (entered_name and entered_name != client_id)
+                        else (device.info.device_name or stored_name or client_id)
                     )
+                else:
+                    info[CONF_DEVICE_NAME] = entered_name or stored_name or client_id
                 info[CONF_HOST] = host
 
             if not errors and user_input.get(CONF_SYNC_CLOUD_DEVICES):
@@ -668,15 +712,21 @@ class ModernFormsPushOptionsFlow(OptionsFlow):
             probatio.Optional(CONF_SYNC_CLOUD_DEVICES, default=default_sync): bool,
         }
         for client_id, info in devices.items():
-            field_key = _device_field_key(
-                client_id, info.get(CONF_DEVICE_NAME, client_id)
+            stored_name = info.get(CONF_DEVICE_NAME, client_id)
+            name_key = _device_name_field_key(client_id, stored_name)
+            host_key = _device_host_field_key(client_id, stored_name)
+            default_name = (
+                str(user_input.get(name_key) or "")
+                if user_input is not None and name_key in user_input
+                else stored_name
             )
             default_ip = (
-                str(user_input.get(field_key) or "")
+                str(user_input.get(host_key) or "")
                 if user_input is not None
                 else info.get(CONF_HOST, "")
             )
-            schema_dict[probatio.Optional(field_key, default=default_ip)] = str
+            schema_dict[probatio.Optional(name_key, default=default_name)] = str
+            schema_dict[probatio.Optional(host_key, default=default_ip)] = str
 
         return self.async_show_form(
             step_id="init",
