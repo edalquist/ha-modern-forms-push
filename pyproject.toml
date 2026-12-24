@@ -1,6 +1,6 @@
 [project]
 name = "ha-modern-forms-push"
-version = "0.1.2"
+version = "0.1.3"
 description = "Home Assistant custom integration combining aiomodernforms local control with aiomodernforms-cloud real-time MQTT push"
 readme = "README.md"
 requires-python = ">=3.12"
