@@ -125,6 +125,7 @@ def _install_ha_stubs() -> None:
     comp_number = types.ModuleType("homeassistant.components.number")
     comp_sensor = types.ModuleType("homeassistant.components.sensor")
     comp_switch = types.ModuleType("homeassistant.components.switch")
+    comp_update = types.ModuleType("homeassistant.components.update")
     comp_zeroconf = types.ModuleType("homeassistant.components.zeroconf")
     config_entries = types.ModuleType("homeassistant.config_entries")
     const = types.ModuleType("homeassistant.const")
@@ -188,6 +189,7 @@ def _install_ha_stubs() -> None:
         NUMBER = "number"
         SENSOR = "sensor"
         SWITCH = "switch"
+        UPDATE = "update"
 
     class EntityCategory(StrEnum):
         CONFIG = "config"
@@ -200,6 +202,8 @@ def _install_ha_stubs() -> None:
     const.CONF_EMAIL = "email"  # type: ignore[attr-defined]
     const.CONF_MAC = "mac"  # type: ignore[attr-defined]
     const.CONF_PASSWORD = "password"  # type: ignore[attr-defined]
+    const.PERCENTAGE = "%"  # type: ignore[attr-defined]
+    const.SIGNAL_STRENGTH_DECIBELS_MILLIWATT = "dBm"  # type: ignore[attr-defined]
 
     # ConfigEntry / FakeConfigEntries / HomeAssistant
     class ConfigEntry(Generic[_T]):
@@ -484,6 +488,9 @@ def _install_ha_stubs() -> None:
                 self._on_remove: list[Callable[[], None]] = []
             self._on_remove.append(func)
 
+        async def async_added_to_hass(self) -> None:
+            return None
+
         def async_write_ha_state(self) -> None:
             return None
 
@@ -544,17 +551,40 @@ def _install_ha_stubs() -> None:
 
     class SensorDeviceClass(StrEnum):
         TIMESTAMP = "timestamp"
+        SIGNAL_STRENGTH = "signal_strength"
+
+    class SensorStateClass(StrEnum):
+        MEASUREMENT = "measurement"
 
     class SensorEntity(_BaseEntity):
         pass
 
     comp_sensor.SensorDeviceClass = SensorDeviceClass  # type: ignore[attr-defined]
+    comp_sensor.SensorStateClass = SensorStateClass  # type: ignore[attr-defined]
     comp_sensor.SensorEntity = SensorEntity  # type: ignore[attr-defined]
 
     class SwitchEntity(_BaseEntity):
         pass
 
     comp_switch.SwitchEntity = SwitchEntity  # type: ignore[attr-defined]
+
+    class UpdateDeviceClass(StrEnum):
+        FIRMWARE = "firmware"
+
+    class UpdateEntityFeature:
+        def __init__(self, value: int = 0) -> None:
+            self.value = value
+
+        INSTALL = 1
+        SPECIFIC_VERSION = 2
+        PROGRESS = 4
+
+    class UpdateEntity(_BaseEntity):
+        pass
+
+    comp_update.UpdateDeviceClass = UpdateDeviceClass  # type: ignore[attr-defined]
+    comp_update.UpdateEntityFeature = UpdateEntityFeature  # type: ignore[attr-defined]
+    comp_update.UpdateEntity = UpdateEntity  # type: ignore[attr-defined]
 
     async def _default_async_get_zc(hass: Any) -> Any:
         del hass
@@ -816,6 +846,7 @@ def _install_ha_stubs() -> None:
             "homeassistant.components.number": comp_number,
             "homeassistant.components.sensor": comp_sensor,
             "homeassistant.components.switch": comp_switch,
+            "homeassistant.components.update": comp_update,
             "homeassistant.components.zeroconf": comp_zeroconf,
             "homeassistant.config_entries": config_entries,
             "homeassistant.const": const,

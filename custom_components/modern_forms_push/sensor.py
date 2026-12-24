@@ -5,7 +5,16 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import override
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.const import (
+    PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
@@ -27,6 +36,7 @@ async def async_setup_entry(
     sensors: list[ModernFormsSensor] = []
 
     for coordinator in hub.coordinators.values():
+        sensors.append(ModernFormsWifiSignalSensor(entry.entry_id, coordinator))
         if coordinator.data is not None and coordinator.data.has_sleep_timer():
             sensors.append(
                 ModernFormsFanTimerRemainingTimeSensor(entry.entry_id, coordinator)
@@ -88,6 +98,46 @@ class ModernFormsLightTimerRemainingTimeSensor(ModernFormsSensor):
         return sleep_time
 
 
+class ModernFormsWifiSignalSensor(ModernFormsSensor):
+    """Diagnostic Wi-Fi signal strength sensor (local-first with cloud fallback)."""
+
+    _attr_translation_key = "wifi_signal"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self, entry_id: str, coordinator: ModernFormsDataUpdateCoordinator
+    ) -> None:
+        super().__init__(
+            coordinator=coordinator,
+            entry_id=entry_id,
+            key="wifi_signal",
+        )
+
+    @property
+    @override
+    def device_class(self) -> SensorDeviceClass | None:
+        return (
+            SensorDeviceClass.SIGNAL_STRENGTH
+            if self.coordinator.wifi_signal_is_dbm
+            else None
+        )
+
+    @property
+    @override
+    def native_unit_of_measurement(self) -> str:
+        return (
+            SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+            if self.coordinator.wifi_signal_is_dbm
+            else PERCENTAGE
+        )
+
+    @property
+    @override
+    def native_value(self) -> StateType:
+        return self.coordinator.wifi_signal_value
+
+
 class ModernFormsFanTimerRemainingTimeSensor(ModernFormsSensor):
     """Defines the Modern Forms Fan Timer remaining time sensor."""
 
@@ -118,3 +168,43 @@ class ModernFormsFanTimerRemainingTimeSensor(ModernFormsSensor):
         if (sleep_time - dt_util.utcnow()).total_seconds() < 0:
             return None
         return sleep_time
+
+
+class ModernFormsWifiSignalSensor(ModernFormsSensor):
+    """Diagnostic Wi-Fi signal strength sensor (local-first with cloud fallback)."""
+
+    _attr_translation_key = "wifi_signal"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self, entry_id: str, coordinator: ModernFormsDataUpdateCoordinator
+    ) -> None:
+        super().__init__(
+            coordinator=coordinator,
+            entry_id=entry_id,
+            key="wifi_signal",
+        )
+
+    @property
+    @override
+    def device_class(self) -> SensorDeviceClass | None:
+        return (
+            SensorDeviceClass.SIGNAL_STRENGTH
+            if self.coordinator.wifi_signal_is_dbm
+            else None
+        )
+
+    @property
+    @override
+    def native_unit_of_measurement(self) -> str:
+        return (
+            SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+            if self.coordinator.wifi_signal_is_dbm
+            else PERCENTAGE
+        )
+
+    @property
+    @override
+    def native_value(self) -> StateType:
+        return self.coordinator.wifi_signal_value

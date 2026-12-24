@@ -49,6 +49,7 @@ from .const import (
     DEFAULT_ZEROCONF_SCAN_SECONDS,
     DOMAIN,
 )
+from .coordinator import _is_valid_lan_ipv4
 from .shadow_merge import normalize_client_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -175,6 +176,31 @@ def _match_ip_for_client_id(client_id: str, lan_ips: dict[str, str]) -> str:
     return ""
 
 
+async def _async_fetch_shadow_hints(
+    client: Any,
+    creds: Any,
+    client_ids: list[str],
+) -> dict[str, tuple[str, str]]:
+    """Best-effort lookup of ``(localIP, mac)`` from AWS IoT shadows."""
+    get_shadow = getattr(client, "get_shadow", None)
+    if not callable(get_shadow) or not client_ids:
+        return {}
+    results = await asyncio.gather(
+        *(get_shadow(cid, creds) for cid in client_ids),
+        return_exceptions=True,
+    )
+    hints: dict[str, tuple[str, str]] = {}
+    for cid, res in zip(client_ids, results, strict=True):
+        if isinstance(res, BaseException):
+            _LOGGER.debug("Shadow IP hint lookup failed for %s: %s", cid, res)
+            continue
+        valid_ip = _is_valid_lan_ipv4(getattr(res, "local_ip", None))
+        mac = str(getattr(res, "mac", None) or "").strip()
+        if valid_ip or mac:
+            hints[cid] = (valid_ip or "", mac)
+    return hints
+
+
 def _device_field_key(client_id: str, name: str) -> str:
     """Return a human-friendly form field label containing both name and ID."""
     if name and name != client_id:
@@ -229,13 +255,24 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             else:
                 lan_ips = await _async_discover_lan_ips(self.hass)
+                matched_ips = {
+                    dev.client_id: _match_ip_for_client_id(dev.client_id, lan_ips)
+                    for dev in cloud_devices
+                }
+                missing_ids = [
+                    cid for cid, ip in matched_ips.items() if not ip
+                ]
+                shadow_hints = await _async_fetch_shadow_hints(
+                    client, creds, missing_ids
+                )
                 devices: dict[str, dict[str, str]] = {}
                 for dev in cloud_devices:
+                    hint_ip, hint_mac = shadow_hints.get(dev.client_id, ("", ""))
                     devices[dev.client_id] = {
                         CONF_CLIENT_ID: dev.client_id,
                         CONF_DEVICE_NAME: dev.device_name or dev.client_id,
-                        CONF_HOST: _match_ip_for_client_id(dev.client_id, lan_ips),
-                        CONF_MAC: "",
+                        CONF_HOST: matched_ips[dev.client_id] or hint_ip,
+                        CONF_MAC: hint_mac,
                     }
                 self._email = email
                 self._refresh_token = tokens.refresh_token
@@ -534,16 +571,27 @@ class ModernFormsPushOptionsFlow(OptionsFlow):
                         self.config_entry.data[CONF_EMAIL], creds
                     )
                     lan_ips = await _async_discover_lan_ips(self.hass)
-                    for dev in cloud_devices:
-                        if dev.client_id not in devices:
-                            devices[dev.client_id] = {
-                                CONF_CLIENT_ID: dev.client_id,
-                                CONF_DEVICE_NAME: dev.device_name or dev.client_id,
-                                CONF_HOST: _match_ip_for_client_id(
-                                    dev.client_id, lan_ips
-                                ),
-                                CONF_MAC: "",
-                            }
+                    new_cloud = [
+                        dev for dev in cloud_devices if dev.client_id not in devices
+                    ]
+                    matched_ips = {
+                        dev.client_id: _match_ip_for_client_id(dev.client_id, lan_ips)
+                        for dev in new_cloud
+                    }
+                    missing_ids = [
+                        cid for cid, ip in matched_ips.items() if not ip
+                    ]
+                    shadow_hints = await _async_fetch_shadow_hints(
+                        client, creds, missing_ids
+                    )
+                    for dev in new_cloud:
+                        hint_ip, hint_mac = shadow_hints.get(dev.client_id, ("", ""))
+                        devices[dev.client_id] = {
+                            CONF_CLIENT_ID: dev.client_id,
+                            CONF_DEVICE_NAME: dev.device_name or dev.client_id,
+                            CONF_HOST: matched_ips[dev.client_id] or hint_ip,
+                            CONF_MAC: hint_mac,
+                        }
                 except ModernFormsAuthError:
                     errors["base"] = "invalid_auth"
                 except ModernFormsCloudError:

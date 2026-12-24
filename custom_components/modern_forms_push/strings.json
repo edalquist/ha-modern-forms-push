@@ -82,6 +82,9 @@
       "cloud_push_connected": {
         "name": "Cloud push connected"
       },
+      "fan_cloud_connected": {
+        "name": "Cloud connected"
+      },
       "fan_sleep_timer_active": {
         "name": "Fan sleep timer active"
       },
@@ -110,6 +113,9 @@
       },
       "light_timer_remaining_time": {
         "name": "Light sleep time"
+      },
+      "wifi_signal": {
+        "name": "Wi-Fi signal"
       }
     },
     "switch": {
@@ -118,6 +124,11 @@
       },
       "away_mode": {
         "name": "Away mode"
+      }
+    },
+    "update": {
+      "firmware": {
+        "name": "Firmware"
       }
     }
   },

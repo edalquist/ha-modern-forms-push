@@ -63,6 +63,8 @@ async def async_get_config_entry_diagnostics(
             "host": REDACTED if coordinator.host else None,
             "has_local_connection": coordinator.has_local_connection,
             "cloud_push_active": coordinator.cloud_push_active,
+            "cloud_connected": coordinator.cloud_connected,
+            "wifi_signal": coordinator.wifi_signal_value,
             "update_interval_seconds": (
                 coordinator.update_interval.total_seconds()
                 if coordinator.update_interval
@@ -90,6 +92,17 @@ async def async_get_config_entry_diagnostics(
             }
         entry_dict = {**entry_dict, "data": data_copy}
 
+    latest_fw = hub.latest_firmware
+    latest_fw_summary = (
+        {
+            "gen1_2": latest_fw.gen1_2.version if latest_fw.gen1_2 else None,
+            "gen3": latest_fw.gen3.version if latest_fw.gen3 else None,
+            "uvc": latest_fw.uvc.version if latest_fw.uvc else None,
+        }
+        if latest_fw is not None
+        else None
+    )
+
     return {
         "config_entry": async_redact_data(entry_dict, REDACT_CONFIG),
         "cloud_push": {
@@ -99,6 +112,7 @@ async def async_get_config_entry_diagnostics(
             "subscribed_devices": [
                 id_map[cid] for cid in hub.subscribed_devices if cid in id_map
             ],
+            "latest_firmware": latest_fw_summary,
         },
         "devices": devices_diag,
     }

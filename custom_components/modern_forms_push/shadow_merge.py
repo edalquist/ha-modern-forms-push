@@ -8,7 +8,9 @@ from typing import Any
 from aiomodernforms.const import (
     INFO_CLIENT_ID,
     INFO_DEVICE_NAME,
+    INFO_FIRMWARE_VERSION,
     INFO_MAC,
+    INFO_MAIN_MCU_FIRMWARE_VERSION,
     STATE_ADAPTIVE_LEARNING,
     STATE_AWAY_MODE,
     STATE_DECOMMISSION,
@@ -71,6 +73,14 @@ _SHADOW_STATE_FIELDS = (
     "away_mode",
     "adaptive_learning",
     "decommission",
+    "main_mcu_firmware_version",
+    "firmware_url",
+    "firmware_md5",
+    "fan_gen",
+    "is_uvc_fan",
+    "local_ip",
+    "connected",
+    "wifi_signal",
 )
 
 
@@ -185,6 +195,12 @@ def shadow_to_device(
         info_data[INFO_DEVICE_NAME] = device_name or client_id
     if not info_data.get(INFO_MAC):
         info_data[INFO_MAC] = mac_address or shadow.mac or ""
+    if shadow.firmware_version and not info_data.get(INFO_FIRMWARE_VERSION):
+        info_data[INFO_FIRMWARE_VERSION] = shadow.firmware_version
+    if shadow.main_mcu_firmware_version and not info_data.get(
+        INFO_MAIN_MCU_FIRMWARE_VERSION
+    ):
+        info_data[INFO_MAIN_MCU_FIRMWARE_VERSION] = shadow.main_mcu_firmware_version
 
     state_data = dict(raw)
     raw_fixtures = state_data.get(STATE_LIGHT_FIXTURES)

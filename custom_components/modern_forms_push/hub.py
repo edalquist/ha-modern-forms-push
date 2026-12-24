@@ -13,6 +13,7 @@ from aiomodernforms_cloud import (
     AuthTokens,
     AwsCredentials,
     CloudConfig,
+    LatestFirmwareInfo,
     ModernFormsAuthError,
     ModernFormsAuthorizationError,
     ModernFormsCloudAuth,
@@ -31,11 +32,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import ssl as ssl_util
 
 from .const import (
+    CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     CONF_COGNITO_USERNAME,
     CONF_DEVICE_NAME,
     CONF_DEVICES,
     CONF_REFRESH_TOKEN,
+    DEFAULT_FIRMWARE_CHECK_INTERVAL,
     DOMAIN,
 )
 from .coordinator import ModernFormsDataUpdateCoordinator
@@ -80,6 +83,10 @@ class ModernFormsHub:
         self._unsubscribers: dict[str, Callable[[], None]] = {}
         self._push_tasks: set[asyncio.Task[Any]] = set()
         self._status_listeners: list[StatusListener] = []
+        self._firmware_listeners: list[StatusListener] = []
+        self._latest_firmware: LatestFirmwareInfo | None = None
+        self._firmware_task: asyncio.Task[Any] | None = None
+        self._hydrate_task: asyncio.Task[Any] | None = None
         self._is_connected = False
         self._last_error: str | None = None
         self._stopping = False
@@ -162,6 +169,31 @@ class ModernFormsHub:
 
         return _unregister
 
+    @property
+    def latest_firmware(self) -> LatestFirmwareInfo | None:
+        """Return the cached cloud firmware target catalog, if fetched."""
+        return self._latest_firmware
+
+    @callback
+    def register_firmware_listener(
+        self, listener: StatusListener
+    ) -> Callable[[], None]:
+        """Register a callback notified whenever firmware catalog updates."""
+        self._firmware_listeners.append(listener)
+
+        def _unregister() -> None:
+            try:
+                self._firmware_listeners.remove(listener)
+            except ValueError:
+                pass
+
+        return _unregister
+
+    @callback
+    def _notify_firmware_listeners(self) -> None:
+        for listener in list(self._firmware_listeners):
+            listener()
+
     @callback
     def _notify_status_listeners(self) -> None:
         for listener in list(self._status_listeners):
@@ -216,6 +248,61 @@ class ModernFormsHub:
             self._cached_creds = None
             creds = await self._async_get_credentials(force_refresh=True)
             return await self._cloud_client.update_shadow(client_id, desired, creds)
+
+    async def async_get_latest_firmware(self) -> LatestFirmwareInfo:
+        """Fetch the latest firmware release catalog via ``windermierGetLatestFirmware2``."""
+        creds = await self._async_get_credentials()
+        try:
+            return await self._cloud_client.get_latest_firmware(creds)
+        except ModernFormsAuthorizationError:
+            self._cached_creds = None
+            creds = await self._async_get_credentials(force_refresh=True)
+            return await self._cloud_client.get_latest_firmware(creds)
+
+    async def async_refresh_latest_firmware(self) -> LatestFirmwareInfo | None:
+        """Best-effort refresh of cached firmware catalog; never breaks local operation."""
+        try:
+            info = await self.async_get_latest_firmware()
+        except ModernFormsAuthError as err:
+            self.handle_auth_error(err)
+            return self._latest_firmware
+        except Exception as err:
+            _LOGGER.debug("Failed to refresh Modern Forms firmware catalog: %s", err)
+            return self._latest_firmware
+
+        if info != self._latest_firmware:
+            self._latest_firmware = info
+            self._notify_firmware_listeners()
+        return self._latest_firmware
+
+    @callback
+    def persist_device_host(
+        self, client_id: str, host: str, mac: str | None = None
+    ) -> None:
+        """Persist a verified local LAN IP into ``entry.data`` without reloading."""
+        devices = {
+            cid: dict(info)
+            for cid, info in (self.entry.data.get(CONF_DEVICES) or {}).items()
+        }
+        info = dict(devices.get(client_id) or {CONF_CLIENT_ID: client_id})
+        changed = False
+        if info.get(CONF_HOST) != host:
+            info[CONF_HOST] = host
+            changed = True
+        if mac and not info.get(CONF_MAC):
+            info[CONF_MAC] = mac
+            changed = True
+        if not changed:
+            return
+        devices[client_id] = info
+        new_data = dict(self.entry.data)
+        new_data[CONF_DEVICES] = devices
+        # Sync reload snapshot before updating entry so we do not trigger a reload loop.
+        self._reload_snapshot = (
+            copy.deepcopy(dict(self.entry.options)),
+            copy.deepcopy(devices),
+        )
+        self.hass.config_entries.async_update_entry(self.entry, data=new_data)
 
     async def async_initialize_devices(self) -> None:
         """Create and prime a coordinator for every device in ``entry.data['devices']``."""
@@ -284,6 +371,14 @@ class ModernFormsHub:
                     continue
 
             self.attach_coordinator(coordinator)
+            if (
+                coordinator.cloud_local_ip
+                and (
+                    not coordinator.has_local_connection
+                    or coordinator.cloud_local_ip != coordinator.host
+                )
+            ):
+                await coordinator.async_try_adopt_local_ip(coordinator.cloud_local_ip)
 
         if devices_cfg and not self.coordinators:
             if auth_error is not None:
@@ -393,9 +488,55 @@ class ModernFormsHub:
         self.hub_device_id = hub_device.id
         return hub_device.id
 
+    async def _firmware_refresh_loop(self) -> None:
+        while not self._stopping:
+            await self.async_refresh_latest_firmware()
+            try:
+                await asyncio.sleep(DEFAULT_FIRMWARE_CHECK_INTERVAL)
+            except asyncio.CancelledError:
+                return
+
+    async def _async_hydrate_cloud_metadata(self) -> None:
+        for coordinator in list(self.coordinators.values()):
+            if self._stopping:
+                return
+            if coordinator.has_cloud_metadata:
+                continue
+            try:
+                shadow = await self.async_get_shadow(coordinator.client_id)
+            except ModernFormsAuthError as err:
+                self.handle_auth_error(err)
+                return
+            except Exception as err:
+                _LOGGER.debug(
+                    "Best-effort cloud metadata hydration failed for %s: %s",
+                    coordinator.client_id,
+                    err,
+                )
+                continue
+            if self._stopping:
+                return
+            if coordinator.apply_cloud_shadow_metadata(shadow, full_snapshot=True):
+                coordinator.async_update_listeners()
+            if (
+                coordinator.cloud_local_ip
+                and (
+                    not coordinator.has_local_connection
+                    or not coordinator.last_update_success
+                )
+            ):
+                await coordinator.async_try_adopt_local_ip(coordinator.cloud_local_ip)
+
     async def async_start(self) -> None:
         """Start the shared MQTT push supervisor task."""
         await self._push.start()
+        if not self._stopping:
+            self._firmware_task = asyncio.create_task(
+                self._firmware_refresh_loop()
+            )
+            self._hydrate_task = asyncio.create_task(
+                self._async_hydrate_cloud_metadata()
+            )
 
     async def async_stop(self) -> None:
         """Stop MQTT push and shut down all fan coordinators cleanly."""
@@ -403,6 +544,16 @@ class ModernFormsHub:
         self._unsub_conn()
         self._unsub_auth()
         self._unsub_token()
+        for bg_task in (self._firmware_task, self._hydrate_task):
+            if bg_task is not None and not bg_task.done():
+                bg_task.cancel()
+        bg_pending = [
+            t for t in (self._firmware_task, self._hydrate_task) if t is not None
+        ]
+        if bg_pending:
+            await asyncio.gather(*bg_pending, return_exceptions=True)
+        self._firmware_task = None
+        self._hydrate_task = None
         await self._push.stop()
         self._persist_refresh_token_if_changed()
         self._is_connected = False
