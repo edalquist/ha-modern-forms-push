@@ -101,7 +101,7 @@ class ModernFormsFirmwareUpdateEntity(ModernFormsDeviceEntity, UpdateEntity):
             padded_latest = latest_tuple + (0,) * (max_len - len(latest_tuple))
             padded_installed = installed_tuple + (0,) * (max_len - len(installed_tuple))
             return padded_latest > padded_installed
-        return latest_version != installed_version
+        return False
 
     @property
     @override

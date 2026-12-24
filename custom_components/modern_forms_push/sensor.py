@@ -113,28 +113,60 @@ class ModernFormsWifiSignalSensor(ModernFormsSensor):
             entry_id=entry_id,
             key="wifi_signal",
         )
+        self._resolved_is_dbm: bool | None = None
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        """Subscribe to hub connectivity changes for offline fallback availability."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.hub.register_status_listener(self.async_write_ha_state)
+        )
+
+    def _get_resolved_is_dbm(self) -> bool | None:
+        """Latch unit detection once known so Recorder unit never flips."""
+        if self._resolved_is_dbm is None:
+            detected = self.coordinator.wifi_signal_is_dbm
+            if detected is not None:
+                self._resolved_is_dbm = detected
+        return self._resolved_is_dbm
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Allow live cloud fallback on local fans; gate cloud-only on MQTT/REST."""
+        if self._get_resolved_is_dbm() is None:
+            return False
+        if self.coordinator.has_local_connection:
+            return (
+                self.coordinator.last_update_success
+                or self.coordinator.has_cloud_wifi_signal
+            )
+        return (
+            self.coordinator.hub.is_connected
+            or self.coordinator.last_update_success
+        )
 
     @property
     @override
     def device_class(self) -> SensorDeviceClass | None:
-        return (
-            SensorDeviceClass.SIGNAL_STRENGTH
-            if self.coordinator.wifi_signal_is_dbm
-            else None
-        )
+        if self._get_resolved_is_dbm() is True:
+            return SensorDeviceClass.SIGNAL_STRENGTH
+        return None
 
     @property
     @override
-    def native_unit_of_measurement(self) -> str:
-        return (
-            SIGNAL_STRENGTH_DECIBELS_MILLIWATT
-            if self.coordinator.wifi_signal_is_dbm
-            else PERCENTAGE
-        )
+    def native_unit_of_measurement(self) -> str | None:
+        resolved = self._get_resolved_is_dbm()
+        if resolved is None:
+            return None
+        return SIGNAL_STRENGTH_DECIBELS_MILLIWATT if resolved else PERCENTAGE
 
     @property
     @override
     def native_value(self) -> StateType:
+        if self._get_resolved_is_dbm() is None:
+            return None
         return self.coordinator.wifi_signal_value
 
 
@@ -168,43 +200,3 @@ class ModernFormsFanTimerRemainingTimeSensor(ModernFormsSensor):
         if (sleep_time - dt_util.utcnow()).total_seconds() < 0:
             return None
         return sleep_time
-
-
-class ModernFormsWifiSignalSensor(ModernFormsSensor):
-    """Diagnostic Wi-Fi signal strength sensor (local-first with cloud fallback)."""
-
-    _attr_translation_key = "wifi_signal"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(
-        self, entry_id: str, coordinator: ModernFormsDataUpdateCoordinator
-    ) -> None:
-        super().__init__(
-            coordinator=coordinator,
-            entry_id=entry_id,
-            key="wifi_signal",
-        )
-
-    @property
-    @override
-    def device_class(self) -> SensorDeviceClass | None:
-        return (
-            SensorDeviceClass.SIGNAL_STRENGTH
-            if self.coordinator.wifi_signal_is_dbm
-            else None
-        )
-
-    @property
-    @override
-    def native_unit_of_measurement(self) -> str:
-        return (
-            SIGNAL_STRENGTH_DECIBELS_MILLIWATT
-            if self.coordinator.wifi_signal_is_dbm
-            else PERCENTAGE
-        )
-
-    @property
-    @override
-    def native_value(self) -> StateType:
-        return self.coordinator.wifi_signal_value

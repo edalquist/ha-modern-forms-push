@@ -47,6 +47,7 @@ from .shadow_merge import shadow_to_device
 _LOGGER = logging.getLogger(__name__)
 _CLIENT_ID_RE = re.compile(r"MF_[0-9A-Fa-f]{6,16}")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 StatusListener = Callable[[], None]
 
@@ -90,6 +91,7 @@ class ModernFormsHub:
         self._is_connected = False
         self._last_error: str | None = None
         self._stopping = False
+        self._setup_complete = False
         self._reload_scheduled = False
         self._reload_snapshot = self._extract_reload_snapshot(entry)
         self.hub_device_id: str | None = None
@@ -136,12 +138,31 @@ class ModernFormsHub:
         return self._last_error
 
     @property
+    def setup_complete(self) -> bool:
+        """Return True after platforms have finished forwarding for this entry."""
+        return self._setup_complete
+
+    @callback
+    def mark_setup_complete(self) -> None:
+        """Mark initial platform setup complete so promotions can schedule reload."""
+        self._setup_complete = True
+
+    @callback
+    def schedule_reload_for_promotion(self) -> None:
+        """Schedule a one-shot config entry reload after cloud-to-local promotion."""
+        if self._stopping or self._reload_scheduled:
+            return
+        self._reload_scheduled = True
+        self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
+
+    @property
     def sanitized_last_error(self) -> str | None:
         """Return a redacted, length-bounded summary of ``last_error``."""
         if not self._last_error:
             return None
         cleaned = _EMAIL_RE.sub("<redacted>", self._last_error)
         cleaned = _CLIENT_ID_RE.sub("<device>", cleaned)
+        cleaned = _IPV4_RE.sub("<ip>", cleaned)
         if len(cleaned) > 120:
             cleaned = cleaned[:117] + "..."
         return cleaned
@@ -362,7 +383,8 @@ class ModernFormsHub:
                     continue
                 except Exception as cloud_err:
                     _LOGGER.warning(
-                        "Cloud shadow bootstrap also failed for %s (%s): %s; skipping until next reload",
+                        "Cloud shadow bootstrap also failed for %s (%s): %s; "
+                        "skipping until next reload",
                         name,
                         client_id,
                         cloud_err,
@@ -371,12 +393,9 @@ class ModernFormsHub:
                     continue
 
             self.attach_coordinator(coordinator)
-            if (
-                coordinator.cloud_local_ip
-                and (
-                    not coordinator.has_local_connection
-                    or coordinator.cloud_local_ip != coordinator.host
-                )
+            if coordinator.cloud_local_ip and (
+                not coordinator.has_local_connection
+                or not coordinator.last_update_success
             ):
                 await coordinator.async_try_adopt_local_ip(coordinator.cloud_local_ip)
 
@@ -449,7 +468,8 @@ class ModernFormsHub:
     @callback
     def _on_auth_error(self, error: ModernFormsAuthError) -> None:
         _LOGGER.warning(
-            "Modern Forms cloud authentication failed (%s); starting reauth while keeping local control active",
+            "Modern Forms cloud authentication failed (%s); "
+            "starting reauth while keeping local control active",
             error,
         )
         self._is_connected = False
@@ -516,7 +536,9 @@ class ModernFormsHub:
                 continue
             if self._stopping:
                 return
-            if coordinator.apply_cloud_shadow_metadata(shadow, full_snapshot=True):
+            if coordinator.apply_cloud_shadow_metadata(
+                shadow, full_snapshot=True, mark_hydrated=True
+            ):
                 coordinator.async_update_listeners()
             if (
                 coordinator.cloud_local_ip
@@ -531,11 +553,15 @@ class ModernFormsHub:
         """Start the shared MQTT push supervisor task."""
         await self._push.start()
         if not self._stopping:
-            self._firmware_task = asyncio.create_task(
-                self._firmware_refresh_loop()
+            self._firmware_task = self.entry.async_create_background_task(
+                self.hass,
+                self._firmware_refresh_loop(),
+                name=f"{DOMAIN}_{self.entry.entry_id}_firmware",
             )
-            self._hydrate_task = asyncio.create_task(
-                self._async_hydrate_cloud_metadata()
+            self._hydrate_task = self.entry.async_create_background_task(
+                self.hass,
+                self._async_hydrate_cloud_metadata(),
+                name=f"{DOMAIN}_{self.entry.entry_id}_hydrate",
             )
 
     async def async_stop(self) -> None:

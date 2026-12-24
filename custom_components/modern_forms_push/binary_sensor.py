@@ -163,13 +163,14 @@ class ModernFormsFanCloudConnectedSensor(ModernFormsBinarySensor):
     @property
     @override
     def available(self) -> bool:
-        """Mark unavailable on local fans when cloud push is down, or until known."""
-        if (
-            not self.coordinator.hub.is_connected
-            and self.coordinator.has_local_connection
-        ):
+        """Mark unavailable when unknown, local MQTT down, or cloud-only offline."""
+        if self.coordinator.cloud_connected is None:
             return False
-        return self.coordinator.cloud_connected is not None
+        if not self.coordinator.hub.is_connected:
+            if self.coordinator.has_local_connection:
+                return False
+            return self.coordinator.last_update_success
+        return True
 
     @property
     @override
@@ -207,46 +208,3 @@ class ModernFormsFanSleepTimerActive(ModernFormsBinarySensor):
             or timer == CLEAR_TIMER
             or (dt_util.utc_from_timestamp(timer) - dt_util.utcnow()).total_seconds() < 0
         )
-
-
-class ModernFormsFanCloudConnectedSensor(ModernFormsBinarySensor):
-    """Per-fan diagnostic connectivity reported by the AWS IoT shadow."""
-
-    _attr_translation_key = "fan_cloud_connected"
-    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(
-        self, entry_id: str, coordinator: ModernFormsDataUpdateCoordinator
-    ) -> None:
-        """Initialize the per-fan cloud connectivity binary sensor."""
-        super().__init__(
-            coordinator=coordinator,
-            entry_id=entry_id,
-            key="cloud_connected",
-        )
-
-    @override
-    async def async_added_to_hass(self) -> None:
-        """Subscribe to hub MQTT status changes so availability stays accurate."""
-        await super().async_added_to_hass()
-        self.async_on_remove(
-            self.coordinator.hub.register_status_listener(self.async_write_ha_state)
-        )
-
-    @property
-    @override
-    def available(self) -> bool:
-        """Mark unavailable on local fans when cloud push is down, or until known."""
-        if (
-            not self.coordinator.hub.is_connected
-            and self.coordinator.has_local_connection
-        ):
-            return False
-        return self.coordinator.cloud_connected is not None
-
-    @property
-    @override
-    def is_on(self) -> bool | None:
-        """Return whether the fan reports connected to the Modern Forms cloud."""
-        return self.coordinator.cloud_connected

@@ -97,9 +97,9 @@ def extract_shadow_patch(doc: ShadowDocument) -> ShadowState | None:
     if isinstance(raw_curr, dict):
         curr_state = raw_curr.get("state")
         prev_state = raw_prev.get("state") if isinstance(raw_prev, dict) else None
-        if isinstance(curr_state, dict) and isinstance(
-            curr_state.get("reported"), dict
-        ):
+        if isinstance(curr_state, dict):
+            if not isinstance(curr_state.get("reported"), dict):
+                return None
             curr_reported = curr_state["reported"]
             prev_reported = (
                 prev_state["reported"]
@@ -211,7 +211,18 @@ def shadow_to_device(
         state_data.pop(STATE_LIGHT_FIXTURES, None)
 
     state_data.update(_shadow_updates(shadow))
-    return ModernFormsDeviceState(state_data=state_data, info_data=info_data)
+    generation: Generation | None = None
+    if shadow.fan_gen == 4:
+        generation = Generation.GEN4
+    elif shadow.fan_gen == 3:
+        generation = Generation.GEN3
+    elif shadow.fan_gen in (1, 2):
+        generation = Generation.GEN1_2
+    elif shadow.fan_timer is not None or shadow.light_timer is not None:
+        generation = Generation.GEN3
+    return ModernFormsDeviceState(
+        state_data=state_data, info_data=info_data, generation=generation
+    )
 
 
 def apply_shadow_to_device(

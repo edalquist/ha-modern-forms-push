@@ -335,3 +335,54 @@ def test_extract_shadow_patch_first_reported_non_raw_and_no_previous() -> None:
         current=ShadowState(fan_on=True, fan_speed=3),
     )
     assert extract_shadow_patch(no_prev_doc) is no_prev_doc.current
+
+
+def test_extract_shadow_patch_missing_reported_returns_none_mf2_04() -> None:
+    topic = "$aws/things/MF_0CDC7EE1AAE4/shadow/update/documents"
+    desired_only = ShadowDocument.from_mqtt_payload(
+        topic,
+        json.dumps(
+            {
+                "previous": {"state": {}},
+                "current": {"state": {"desired": {"lightOn": True, "fanOn": True}}},
+            }
+        ),
+    )
+    assert desired_only is not None
+    assert extract_shadow_patch(desired_only) is None
+
+    empty_curr = ShadowDocument.from_mqtt_payload(
+        topic,
+        json.dumps({"previous": {"state": {}}, "current": {"state": {}}}),
+    )
+    assert empty_curr is not None
+    assert extract_shadow_patch(empty_curr) is None
+
+
+def test_shadow_to_device_infers_generation_mf2_03() -> None:
+    gen3_sparse = shadow_to_device(
+        ShadowState.from_dict({"fanOn": True, "fangen": 3}, client_id="MF_G3"),
+        client_id="MF_G3",
+    )
+    assert gen3_sparse.generation == Generation.GEN3
+    assert gen3_sparse.has_relative_timers() is True
+
+    gen3_timer_only = shadow_to_device(
+        ShadowState.from_dict({"fanOn": True, "fanTimer": 0}, client_id="MF_G3T"),
+        client_id="MF_G3T",
+    )
+    assert gen3_timer_only.generation == Generation.GEN3
+
+    gen4 = shadow_to_device(
+        ShadowState.from_dict({"fanOn": True, "fangen": 4}, client_id="MF_G4"),
+        client_id="MF_G4",
+    )
+    assert gen4.generation == Generation.GEN4
+    assert gen4.has_sleep_timer() is False
+    assert gen4.has_adaptive_learning() is False
+
+    gen2 = shadow_to_device(
+        ShadowState.from_dict({"fanOn": True, "fangen": 2}, client_id="MF_G2"),
+        client_id="MF_G2",
+    )
+    assert gen2.generation == Generation.GEN1_2

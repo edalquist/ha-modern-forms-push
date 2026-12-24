@@ -80,6 +80,7 @@ async def async_setup_entry(
     try:
         hub.register_hub_device()
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        hub.mark_setup_complete()
         await hub.async_start()
     except BaseException:
         await hub.async_stop()

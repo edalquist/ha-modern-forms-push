@@ -98,7 +98,7 @@ def _probed_device_matches(client_id: str, device: ModernFormsDevice) -> bool:
         device.info.client_id, device.info.mac_address
     )
     if not probed_cid:
-        return True
+        return False
     return probed_cid.upper() == client_id.strip().upper()
 
 
@@ -375,7 +375,9 @@ class ModernFormsPushFlowHandler(ConfigFlow, domain=DOMAIN):
         self, discovery_info: ZeroconfServiceInfo
     ) -> ConfigFlowResult:
         """Auto-update a matching fan's local IP on an existing Hub entry."""
-        host = discovery_info.host
+        host = _is_valid_lan_ipv4(discovery_info.host)
+        if host is None:
+            return self.async_abort(reason="cannot_connect")
         mac = _extract_zeroconf_mac(discovery_info.properties)
         mac_clean = mac.replace(":", "").replace("-", "").upper()
         name_suffix = _extract_mac_suffix(discovery_info.name) or ""

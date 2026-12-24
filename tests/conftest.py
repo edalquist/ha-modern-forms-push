@@ -246,6 +246,18 @@ def _install_ha_stubs() -> None:
             del hass
             self.reauth_started = True
 
+        def async_create_background_task(
+            self,
+            hass: Any,
+            target: Any,
+            name: str | None = None,
+            eager_start: bool = False,
+        ) -> asyncio.Task[Any]:
+            del eager_start
+            task = asyncio.create_task(target, name=name)
+            hass.background_tasks.append(task)
+            return task
+
         def as_dict(self) -> dict[str, Any]:
             return {
                 "entry_id": self.entry_id,
@@ -291,6 +303,9 @@ def _install_ha_stubs() -> None:
             self.reloaded.append(entry_id)
             return True
 
+        def async_schedule_reload(self, entry_id: str) -> None:
+            self._hass.async_create_task(self.async_reload(entry_id))
+
         async def async_forward_entry_setups(
             self, entry: ConfigEntry, platforms: list[Any]
         ) -> None:
@@ -330,6 +345,7 @@ def _install_ha_stubs() -> None:
             self.bus = FakeBus()
             self.config_entries = FakeConfigEntries(self)
             self.tasks: list[asyncio.Task[Any]] = []
+            self.background_tasks: list[asyncio.Task[Any]] = []
             self.registered_services: list[dict[str, Any]] = []
 
         def async_create_task(self, coro: Any) -> asyncio.Task[Any]:

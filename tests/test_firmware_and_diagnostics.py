@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import time
 from typing import Any
 
 import pytest
@@ -121,10 +122,16 @@ def _catalog() -> LatestFirmwareInfo:
 
 def test_ipv4_and_wifi_signal_helpers() -> None:
     assert _is_valid_lan_ipv4(" 192.168.16.10 ") == "192.168.16.10"
+    assert _is_valid_lan_ipv4("10.0.0.1") == "10.0.0.1"
+    assert _is_valid_lan_ipv4("172.16.0.1") == "172.16.0.1"
     assert _is_valid_lan_ipv4("127.0.0.1") is None
     assert _is_valid_lan_ipv4("0.0.0.0") is None
     assert _is_valid_lan_ipv4("169.254.1.2") is None
     assert _is_valid_lan_ipv4("224.0.0.1") is None
+    assert _is_valid_lan_ipv4("8.8.8.8") is None
+    assert _is_valid_lan_ipv4("100.64.0.1") is None
+    assert _is_valid_lan_ipv4("192.0.2.1") is None
+    assert _is_valid_lan_ipv4("198.18.0.1") is None
     assert _is_valid_lan_ipv4("not-an-ip") is None
     assert _is_valid_lan_ipv4(None) is None
 
@@ -305,9 +312,22 @@ async def test_wifi_signal_local_first_fallback_and_cloud_connected_sensor() -> 
     assert dev.info.client_id == "MF_LOCAL"
     assert local_wifi.native_value == -50
 
-    # When local update fails, cloud fallback wifiSignal is used
+    # When local update fails and MQTT is down, do not expose stale local/cloud signal
+    hub._is_connected = False
     local_coord.last_update_success = False
+    assert local_wifi.available is False
+    assert local_wifi.native_value is None
+
+    # When local update fails and MQTT is up, live cloud fallback wifiSignal is used
+    hub._is_connected = True
+    assert local_wifi.available is True
     assert local_wifi.native_value == -62
+
+    # Without cloud wifi signal, stale local /config-read must not leak while offline
+    local_coord._cloud_wifi_signal = None
+    assert local_wifi.available is False
+    assert local_wifi.native_value is None
+    local_coord._cloud_wifi_signal = "-62"
 
     # Per-fan Cloud connected binary sensor
     bin_sensors: list[Any] = []
@@ -321,9 +341,13 @@ async def test_wifi_signal_local_first_fallback_and_cloud_connected_sensor() -> 
     hub._is_connected = False
     # Local fan's cloud_connected goes unavailable when MQTT push is down
     assert local_conn.available is False
-    # Cloud-only fan keeps last known cloud value
+    # Cloud-only fan stays available while REST polling succeeds, unavailable when both fail
     assert gen2_conn.available is True
     assert gen2_conn.is_on is False
+    gen2_coord.last_update_success = False
+    assert gen2_conn.available is False
+    assert gen2_wifi.available is False
+    gen2_coord.last_update_success = True
 
     hub._is_connected = True
     assert local_conn.available is True
@@ -415,9 +439,26 @@ async def test_adopt_local_ip_promotes_without_reload_and_validates_identity(
         FakeProbeDevice,
     )
 
-    # Loopback rejected before probing
+    # Loopback and non-RFC-1918 public/CGNAT IPs rejected before probing
     assert await coord.async_try_adopt_local_ip("127.0.0.1") is False
+    assert await coord.async_try_adopt_local_ip("8.8.8.8") is False
+    assert await coord.async_try_adopt_local_ip("100.64.0.1") is False
     assert probe_calls == []
+
+    # Empty probed identity rejected and rate-limited (MF2-06)
+    orig_update = FakeProbeDevice.update
+
+    async def empty_id_update(self: Any, *, full_update: bool = False) -> Device:
+        del full_update
+        probe_calls.append(self.host)
+        return _make_device("", mac="")
+
+    FakeProbeDevice.update = empty_id_update  # type: ignore[method-assign]
+    assert await coord.async_try_adopt_local_ip("192.168.1.77") is False
+    assert await coord.async_try_adopt_local_ip("192.168.1.77") is False
+    assert probe_calls == ["192.168.1.77"]
+    probe_calls.clear()
+    FakeProbeDevice.update = orig_update  # type: ignore[method-assign]
 
     # Wrong device rejected and rate-limited
     assert await coord.async_try_adopt_local_ip("192.168.1.99") is False
@@ -540,3 +581,228 @@ async def test_config_flow_shadow_local_ip_hints_and_zeroconf_precedence(
     )
     assert entry.data[CONF_DEVICES]["MF_SH222222"][CONF_HOST] == "192.168.16.22"
     assert entry.data[CONF_DEVICES]["MF_SH222222"][CONF_MAC] == "AA:BB:CC:22:22:22"
+
+
+async def test_cloud_unknown_gen_wifi_latch_and_update_non_numeric_mf2_03_05_13() -> None:
+    hass = HomeAssistant()
+    entry = _make_entry()
+    hub = ModernFormsHub(hass, entry)
+    entry.runtime_data = hub
+    hub._latest_firmware = _catalog()
+
+    coord = ModernFormsDataUpdateCoordinator(
+        hass, entry, hub=hub, client_id="MF_UNK", device_name="Unknown Gen"
+    )
+    sparse = ShadowState.from_dict({"fanOn": True, "firmwareVersion": "02.00.0040"})
+    coord.data = Device(
+        info_data={"clientId": "MF_UNK", "firmwareVersion": "02.00.0040"},
+        state_data={"fanOn": True},
+    )
+    coord.mark_cloud_bootstrap(sparse)
+    assert coord.fan_generation_number is None
+
+    upd = ModernFormsFirmwareUpdateEntity(entry.entry_id, coord)
+    assert upd.latest_version is None
+    assert upd.version_is_newer("02.00.0052-beta", "02.00.0052") is False
+    assert upd.version_is_newer("False", "02.00.0052") is False
+    assert upd.device_info["sw_version"] == "02.00.0040"
+
+    wifi = ModernFormsWifiSignalSensor(entry.entry_id, coord)
+    assert wifi.available is False
+    assert wifi.native_unit_of_measurement is None
+    assert wifi.device_class is None
+    assert wifi.native_value is None
+
+    # Gen4 cloud metadata resolves to dBm and latches permanently
+    coord.apply_cloud_shadow_metadata(ShadowState(fan_gen=4, wifi_signal="-60"))
+    assert wifi.available is True
+    assert wifi.device_class == SensorDeviceClass.SIGNAL_STRENGTH
+    assert wifi.native_unit_of_measurement == SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+    assert wifi.native_value == -60
+
+    # Subsequent conflicting metadata does not flip latched dBm back to %
+    coord.apply_cloud_shadow_metadata(ShadowState(fan_gen=2, wifi_signal="70"))
+    assert wifi.native_unit_of_measurement == SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+
+    hub._last_error = "Timeout reaching 192.168.16.10 for MF_0CDC7EE1AAE4"
+    assert "192.168.16.10" not in (hub.sanitized_last_error or "")
+    assert "<ip>" in (hub.sanitized_last_error or "")
+
+
+async def test_sparse_mqtt_push_does_not_suppress_metadata_hydration_mf2_04_11() -> None:
+    hass = HomeAssistant()
+    entry = _make_entry()
+    hub = ModernFormsHub(hass, entry)
+    coord = ModernFormsDataUpdateCoordinator(
+        hass,
+        entry,
+        hub=hub,
+        client_id="MF_LOCAL",
+        device_name="Office",
+        host="192.168.16.10",
+    )
+    coord.data = _make_device("MF_LOCAL", generation=Generation.GEN3)
+    hub.coordinators = {"MF_LOCAL": coord}
+
+    # Desired-only /documents push must not populate metadata or flip has_cloud_metadata
+    desired_doc = ShadowDocument.from_mqtt_payload(
+        "$aws/things/MF_LOCAL/shadow/update/documents",
+        json.dumps(
+            {
+                "previous": {"state": {}},
+                "current": {
+                    "state": {
+                        "desired": {
+                            "localIP": "192.168.16.99",
+                            "firmwareUrl": "https://example.com/fw.bin",
+                        }
+                    }
+                },
+            }
+        ),
+    )
+    assert desired_doc is not None
+    await coord.async_handle_cloud_push(desired_doc)
+    assert coord.cloud_local_ip is None
+    assert coord.firmware_update_in_progress is False
+    assert coord.has_cloud_metadata is False
+
+    # Sparse reported /documents push still leaves has_cloud_metadata False
+    sparse_doc = ShadowDocument.from_mqtt_payload(
+        "$aws/things/MF_LOCAL/shadow/update/documents",
+        json.dumps(
+            {
+                "previous": {"state": {"reported": {"fanOn": False}}},
+                "current": {"state": {"reported": {"fanOn": True}}},
+            }
+        ),
+    )
+    assert sparse_doc is not None
+    await coord.async_handle_cloud_push(sparse_doc)
+    assert coord.has_cloud_metadata is False
+
+    fetched: list[str] = []
+
+    async def fake_get_shadow(cid: str) -> ShadowState:
+        fetched.append(cid)
+        return ShadowState(client_id=cid, connected=True, wifi_signal="-52", fan_gen=3)
+
+    hub.async_get_shadow = fake_get_shadow  # type: ignore[method-assign]
+    await hub._async_hydrate_cloud_metadata()
+    assert fetched == ["MF_LOCAL"]
+    assert coord.has_cloud_metadata is True
+    assert coord.cloud_connected is True
+
+
+async def test_adopt_local_ip_lock_shutdown_race_and_promotion_reload_mf2_07_08_14(
+    monkeypatch,
+) -> None:
+    hass = HomeAssistant()
+    entry = _make_entry(
+        devices={
+            "MF_RACE": {
+                CONF_CLIENT_ID: "MF_RACE",
+                CONF_DEVICE_NAME: "Race",
+                CONF_HOST: "",
+                CONF_MAC: "",
+            }
+        }
+    )
+    hub = ModernFormsHub(hass, entry)
+    entry.runtime_data = hub
+
+    probe_started = asyncio.Event()
+    allow_probe_finish = asyncio.Event()
+    probe_count = 0
+
+    class SlowProbe:
+        def __init__(self, host: str, session: Any = None) -> None:
+            del session
+            self.host = host
+
+        async def update(self, *, full_update: bool = False) -> Device:
+            nonlocal probe_count
+            del full_update
+            probe_count += 1
+            probe_started.set()
+            await allow_probe_finish.wait()
+            return _make_device("MF_RACE", mac="AA:BB:CC:00:00:01")
+
+        async def config(self) -> ConfigInfo:
+            return ConfigInfo(
+                device_name="Race",
+                protocol="",
+                hardware_revision="",
+                firmware_version="02.00.0052",
+                rf_version="",
+                certificate_id="",
+                wifi_strength="-55",
+            )
+
+    monkeypatch.setattr(
+        "custom_components.modern_forms_push.coordinator.ModernFormsDevice",
+        SlowProbe,
+    )
+
+    coord = ModernFormsDataUpdateCoordinator(
+        hass, entry, hub=hub, client_id="MF_RACE", device_name="Race", host=None
+    )
+    # Expired failure entries are pruned on next probe
+    coord._local_ip_probe_failures["192.168.16.200"] = time.monotonic() - 601.0
+    hub.attach_coordinator(coord)
+
+    # Case 1: concurrent probes serialize (only 1 HTTP probe runs), and shutdown aborts adoption
+    t1 = asyncio.create_task(coord.async_try_adopt_local_ip("192.168.16.50"))
+    await probe_started.wait()
+    coord._schedule_local_ip_probe("192.168.16.50")
+    coord._shutdown = True
+    allow_probe_finish.set()
+    assert await t1 is False
+    assert probe_count == 1
+    assert coord.has_local_connection is False
+    assert "192.168.16.200" not in coord._local_ip_probe_failures
+    await coord.async_shutdown()
+
+    # Case 2: promotion before setup_complete does NOT reload
+    coord2 = ModernFormsDataUpdateCoordinator(
+        hass, entry, hub=hub, client_id="MF_RACE", device_name="Race", host=None
+    )
+    hub.attach_coordinator(coord2)
+    probe_started.clear()
+    allow_probe_finish.set()
+    assert await coord2.async_try_adopt_local_ip("192.168.16.50") is True
+    await asyncio.sleep(0)
+    assert hass.config_entries.reloaded == []
+
+    # Case 3: stale cloud poll finishing after promotion does not overwrite local data
+    coord3 = ModernFormsDataUpdateCoordinator(
+        hass, entry, hub=hub, client_id="MF_RACE", device_name="Race", host=None
+    )
+    hub.attach_coordinator(coord3)
+    shadow_started = asyncio.Event()
+    allow_shadow_finish = asyncio.Event()
+
+    async def slow_shadow(cid: str) -> ShadowState:
+        shadow_started.set()
+        await allow_shadow_finish.wait()
+        return ShadowState(client_id=cid, fan_on=True, fan_speed=6)
+
+    hub.async_get_shadow = slow_shadow  # type: ignore[method-assign]
+    poll_task = asyncio.create_task(coord3._async_update_data())
+    await shadow_started.wait()
+    hub.mark_setup_complete()
+    assert await coord3.async_try_adopt_local_ip("192.168.16.51") is True
+    allow_shadow_finish.set()
+    poll_result = await poll_task
+    assert poll_result is coord3.data
+    assert coord3._bootstrapped_from_cloud is False
+    await asyncio.sleep(0)
+    # Promotion after setup_complete scheduled exactly one reload
+    assert hass.config_entries.reloaded == ["hub-1"]
+
+    # Case 4: mere IP change on already-local coordinator does NOT reload
+    hass.config_entries.reloaded.clear()
+    hub._reload_scheduled = False
+    assert await coord3.async_try_adopt_local_ip("192.168.16.52") is True
+    await asyncio.sleep(0)
+    assert hass.config_entries.reloaded == []

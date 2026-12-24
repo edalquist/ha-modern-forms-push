@@ -142,6 +142,79 @@ async def test_devices_step_rejects_wrong_device_and_handles_modernforms_error_m
     assert res_empty["errors"][field_key] == "cannot_connect"
 
 
+async def test_devices_step_rejects_empty_probed_identity_mf2_06(
+    monkeypatch,
+) -> None:
+    class EmptyIdDevice:
+        def __init__(self, host: str, session: Any = None) -> None:
+            del host, session
+            self.info = Device(
+                info_data={"clientId": "", "mac": "", "deviceName": "Mystery"},
+                state_data={},
+                generation=Generation.GEN1_2,
+            ).info
+
+        async def update(self) -> Any:
+            return self
+
+    monkeypatch.setattr(
+        "custom_components.modern_forms_push.config_flow.ModernFormsDevice",
+        EmptyIdDevice,
+    )
+
+    flow = ModernFormsPushFlowHandler()
+    flow.hass = HomeAssistant()
+    flow._email = "user@example.com"
+    flow._refresh_token = "ref-1"
+    flow._cognito_username = "uuid-1"
+    flow._discovered_devices = {
+        "MF_0CDC7EE1AAE4": {
+            CONF_CLIENT_ID: "MF_0CDC7EE1AAE4",
+            CONF_DEVICE_NAME: "Office",
+            CONF_HOST: "",
+            CONF_MAC: "",
+        }
+    }
+
+    field_key = "Office (MF_0CDC7EE1AAE4)"
+    res = await flow.async_step_devices({field_key: "192.168.1.55"})
+    assert res["type"] == "form"
+    assert res["errors"][field_key] == "wrong_device"
+
+
+async def test_zeroconf_rejects_non_rfc1918_host_mf2_14() -> None:
+    hass = HomeAssistant()
+    entry = ConfigEntry(
+        entry_id="hub-1",
+        data={
+            CONF_EMAIL: "user@example.com",
+            CONF_REFRESH_TOKEN: "ref-1",
+            CONF_COGNITO_USERNAME: "uuid-1",
+            CONF_DEVICES: {
+                "MF_0CDC7EE1AAE4": {
+                    CONF_CLIENT_ID: "MF_0CDC7EE1AAE4",
+                    CONF_DEVICE_NAME: "Office",
+                    CONF_HOST: "192.168.1.50",
+                    CONF_MAC: "",
+                }
+            },
+        },
+    )
+    flow = ModernFormsPushFlowHandler()
+    flow.hass = hass
+    flow._entries = [entry]
+
+    res = await flow.async_step_zeroconf(
+        ZeroconfServiceInfo(
+            host="8.8.8.8",
+            name="wac_0cdc7ee1aae4._easylink._tcp.local.",
+            properties={"MAC": "0C:DC:7E:E1:AA:E4"},
+        )
+    )
+    assert res == {"type": "abort", "reason": "cannot_connect"}
+    assert entry.data[CONF_DEVICES]["MF_0CDC7EE1AAE4"][CONF_HOST] == "192.168.1.50"
+
+
 async def test_options_flow_persists_rotated_token_single_reload_and_error_handling_mf07_mf19_mf29(
     monkeypatch,
 ) -> None:

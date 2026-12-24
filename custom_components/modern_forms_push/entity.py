@@ -51,11 +51,12 @@ class ModernFormsDeviceEntity(CoordinatorEntity[ModernFormsDataUpdateCoordinator
         if info.mac_address:
             connections.add((CONNECTION_NETWORK_MAC, info.mac_address))
 
+        fw_version = self.coordinator.installed_firmware_version
         sw_version: str | None = None
-        if info.firmware_version and info.main_mcu_firmware_version:
-            sw_version = f"{info.firmware_version} / {info.main_mcu_firmware_version}"
-        elif info.firmware_version:
-            sw_version = info.firmware_version
+        if fw_version and info.main_mcu_firmware_version:
+            sw_version = f"{fw_version} / {info.main_mcu_firmware_version}"
+        elif fw_version:
+            sw_version = fw_version
 
         return DeviceInfo(
             identifiers={(DOMAIN, identifier)},
