@@ -32,7 +32,7 @@ from aiomodernforms.models import (
     Light,
     State,
 )
-from aiomodernforms_cloud.models import ShadowState
+from aiomodernforms_cloud.models import ShadowDocument, ShadowState
 
 _TRACKED_STATE_ATTRS = (
     "fan_on",
@@ -51,6 +51,73 @@ _TRACKED_STATE_ATTRS = (
     "wind_speed",
     "decommission",
 )
+
+_SHADOW_STATE_FIELDS = (
+    "device_name",
+    "mac",
+    "firmware_version",
+    "fan_on",
+    "fan_speed",
+    "fan_direction",
+    "fan_sleep_timer",
+    "fan_timer",
+    "wind",
+    "wind_speed",
+    "light_on",
+    "light_brightness",
+    "light_color_temp_kelvin",
+    "light_sleep_timer",
+    "light_timer",
+    "away_mode",
+    "adaptive_learning",
+    "decommission",
+)
+
+
+def _values_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    return a == b
+
+
+def extract_shadow_patch(doc: ShadowDocument) -> ShadowState | None:
+    """Extract only fields whose reported values changed in a shadow document."""
+    raw_curr = doc.raw.get("current")
+    raw_prev = doc.raw.get("previous")
+    if isinstance(raw_curr, dict):
+        curr_state = raw_curr.get("state")
+        prev_state = raw_prev.get("state") if isinstance(raw_prev, dict) else None
+        if isinstance(curr_state, dict) and isinstance(
+            curr_state.get("reported"), dict
+        ):
+            curr_reported = curr_state["reported"]
+            prev_reported = (
+                prev_state["reported"]
+                if isinstance(prev_state, dict)
+                and isinstance(prev_state.get("reported"), dict)
+                else {}
+            )
+            changed_reported = {
+                k: v
+                for k, v in curr_reported.items()
+                if k not in prev_reported or not _values_equal(prev_reported[k], v)
+            }
+            if not changed_reported:
+                return None
+            return ShadowState.from_dict(changed_reported, client_id=doc.client_id)
+
+    if doc.previous is not None:
+        changed_fields: dict[str, Any] = {}
+        for field_name in _SHADOW_STATE_FIELDS:
+            curr_val = getattr(doc.current, field_name)
+            prev_val = getattr(doc.previous, field_name)
+            if curr_val is not None and not _values_equal(prev_val, curr_val):
+                changed_fields[field_name] = curr_val
+        if not changed_fields:
+            return None
+        return ShadowState(client_id=doc.client_id, **changed_fields)
+
+    return doc.current
 
 
 def normalize_client_id(

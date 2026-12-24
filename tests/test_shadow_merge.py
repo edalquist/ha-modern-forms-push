@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+
 from aiomodernforms.const import STATE_LIGHT_FIXTURES
 from aiomodernforms.models import Device, Generation, Light
-from aiomodernforms_cloud.models import ShadowState
+from aiomodernforms_cloud.models import ShadowDocument, ShadowState
 
 from custom_components.modern_forms_push.shadow_merge import (
     apply_shadow_to_device,
+    extract_shadow_patch,
     normalize_client_id,
     shadow_to_device,
 )
@@ -232,3 +235,103 @@ def test_apply_shadow_merges_expanded_fields_mf17() -> None:
     assert updated.state.light_fixtures[0].color_temp_kelvin == 4000
     assert updated.state.fan_timer == 900
     assert updated.state.light_timer == 450
+
+
+def test_extract_shadow_patch_ignores_desired_only_document() -> None:
+    topic = "$aws/things/MF_0CDC7EE1AAE4/shadow/update/documents"
+    payload = json.dumps(
+        {
+            "previous": {
+                "state": {
+                    "desired": {"lightOn": False},
+                    "reported": {"fanOn": False, "lightOn": False, "lightBrightness": 50},
+                }
+            },
+            "current": {
+                "state": {
+                    "desired": {"lightOn": True},
+                    "reported": {"fanOn": False, "lightOn": False, "lightBrightness": 50},
+                }
+            },
+        }
+    )
+    doc = ShadowDocument.from_mqtt_payload(topic, payload)
+    assert doc is not None
+    assert extract_shadow_patch(doc) is None
+
+
+def test_extract_shadow_patch_returns_only_changed_reported_fields() -> None:
+    topic = "$aws/things/MF_0CDC7EE1AAE4/shadow/update/documents"
+    payload = json.dumps(
+        {
+            "previous": {
+                "state": {
+                    "desired": {"lightOn": True},
+                    "reported": {"fanOn": False, "lightOn": False, "lightBrightness": 50},
+                }
+            },
+            "current": {
+                "state": {
+                    "desired": {"lightOn": True},
+                    "reported": {"fanOn": False, "lightOn": True, "lightBrightness": 50},
+                }
+            },
+        }
+    )
+    doc = ShadowDocument.from_mqtt_payload(topic, payload)
+    assert doc is not None
+    patch = extract_shadow_patch(doc)
+    assert patch is not None
+    assert patch.light_on is True
+    assert patch.fan_on is None
+    assert patch.light_brightness is None
+
+
+def test_extract_shadow_patch_first_reported_non_raw_and_no_previous() -> None:
+    topic = "$aws/things/MF_0CDC7EE1AAE4/shadow/update/documents"
+    first_reported_payload = json.dumps(
+        {
+            "previous": {"state": {"desired": {"lightOn": True}}},
+            "current": {
+                "state": {
+                    "desired": {"lightOn": True},
+                    "reported": {"fanOn": False, "lightOn": True, "lightBrightness": 40},
+                }
+            },
+        }
+    )
+    first_doc = ShadowDocument.from_mqtt_payload(topic, first_reported_payload)
+    assert first_doc is not None
+    first_patch = extract_shadow_patch(first_doc)
+    assert first_patch is not None
+    assert first_patch.light_on is True
+    assert first_patch.fan_on is False
+    assert first_patch.light_brightness == 40
+
+    non_raw_doc = ShadowDocument(
+        client_id="MF_0CDC7EE1AAE4",
+        topic=topic,
+        previous=ShadowState(fan_on=False, fan_speed=1, light_on=False),
+        current=ShadowState(fan_on=False, fan_speed=1, light_on=True),
+    )
+    non_raw_patch = extract_shadow_patch(non_raw_doc)
+    assert non_raw_patch is not None
+    assert non_raw_patch.light_on is True
+    assert non_raw_patch.fan_on is None
+    assert non_raw_patch.fan_speed is None
+
+    unchanged_non_raw_doc = ShadowDocument(
+        client_id="MF_0CDC7EE1AAE4",
+        topic=topic,
+        previous=ShadowState(fan_on=True, fan_speed=2),
+        current=ShadowState(fan_on=True, fan_speed=2),
+    )
+    assert extract_shadow_patch(unchanged_non_raw_doc) is None
+
+    no_prev_doc = ShadowDocument(
+        client_id="MF_0CDC7EE1AAE4",
+        topic=topic,
+        previous=None,
+        current=ShadowState(fan_on=True, fan_speed=3),
+    )
+    assert extract_shadow_patch(no_prev_doc) is no_prev_doc.current

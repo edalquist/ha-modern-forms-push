@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import json
 from typing import Any
 
 from aiomodernforms.models import Device, Generation
@@ -279,3 +280,191 @@ async def test_hub_manages_hybrid_and_cloud_only_devices_and_reauth(monkeypatch)
     await hub.async_stop()
     assert fake_push.stopped is True
     assert hub.subscribed_devices == []
+
+
+async def test_cloud_control_light_does_not_bounce_on_desired_only_document() -> None:
+    hass = HomeAssistant()
+    hub = ModernFormsHub(hass, _make_hub_entry())
+    coord = _make_coordinator(hass, hub, client_id="MF_CLOUD1", host=None)
+
+    light_states: list[bool] = []
+    coord.listeners.append(lambda: light_states.append(bool(coord.data.state.light_on)))
+
+    async def fake_update_shadow(cid: str, desired: dict[str, Any]) -> ShadowState:
+        return ShadowState.from_dict(desired, client_id=cid)
+
+    hub.async_update_shadow = fake_update_shadow  # type: ignore[method-assign]
+
+    await coord.async_control_light(None, on=True)
+    assert light_states == [True]
+    assert coord.data.state.light_on is True
+
+    topic = "$aws/things/MF_CLOUD1/shadow/update/documents"
+    # Document #1: desired flipped to True, reported still stale False -> must ignore.
+    doc_desired = ShadowDocument.from_mqtt_payload(
+        topic,
+        json.dumps(
+            {
+                "previous": {
+                    "state": {
+                        "desired": {"lightOn": False},
+                        "reported": {"lightOn": False, "fanOn": False},
+                    }
+                },
+                "current": {
+                    "state": {
+                        "desired": {"lightOn": True},
+                        "reported": {"lightOn": False, "fanOn": False},
+                    }
+                },
+            }
+        ),
+    )
+    assert doc_desired is not None
+    await coord.async_handle_cloud_push(doc_desired)
+    assert light_states == [True]
+    assert coord.data.state.light_on is True
+
+    # Document #2: fan reports lightOn=True -> stays True (no bounce).
+    doc_reported_on = ShadowDocument.from_mqtt_payload(
+        topic,
+        json.dumps(
+            {
+                "previous": {
+                    "state": {
+                        "desired": {"lightOn": True},
+                        "reported": {"lightOn": False, "fanOn": False},
+                    }
+                },
+                "current": {
+                    "state": {
+                        "desired": {"lightOn": True},
+                        "reported": {"lightOn": True, "fanOn": False},
+                    }
+                },
+            }
+        ),
+    )
+    assert doc_reported_on is not None
+    await coord.async_handle_cloud_push(doc_reported_on)
+    assert coord.data.state.light_on is True
+    assert False not in light_states
+
+    # Document #3: physical wall switch turns light off -> updates HA immediately.
+    doc_physical_off = ShadowDocument.from_mqtt_payload(
+        topic,
+        json.dumps(
+            {
+                "previous": {
+                    "state": {
+                        "desired": {"lightOn": True},
+                        "reported": {"lightOn": True, "fanOn": False},
+                    }
+                },
+                "current": {
+                    "state": {
+                        "desired": {"lightOn": True},
+                        "reported": {"lightOn": False, "fanOn": False},
+                    }
+                },
+            }
+        ),
+    )
+    assert doc_physical_off is not None
+    await coord.async_handle_cloud_push(doc_physical_off)
+    assert coord.data.state.light_on is False
+    assert light_states[-1] is False
+
+    await coord.async_shutdown()
+
+
+async def test_concurrent_cloud_commands_do_not_bounce_unreported_field() -> None:
+    hass = HomeAssistant()
+    hub = ModernFormsHub(hass, _make_hub_entry())
+    coord = _make_coordinator(hass, hub, client_id="MF_CLOUD2", host=None)
+
+    fan_states: list[bool] = []
+    coord.listeners.append(lambda: fan_states.append(bool(coord.data.state.fan_on)))
+
+    async def fake_update_shadow(cid: str, desired: dict[str, Any]) -> ShadowState:
+        return ShadowState.from_dict(desired, client_id=cid)
+
+    hub.async_update_shadow = fake_update_shadow  # type: ignore[method-assign]
+
+    await coord.async_control_light(None, on=True)
+    await coord.async_control_fan(on=True)
+    assert coord.data.state.light_on is True
+    assert coord.data.state.fan_on is True
+
+    # Fan reports lightOn=True while fanOn is still False (unchanged from previous).
+    topic = "$aws/things/MF_CLOUD2/shadow/update/documents"
+    doc_partial = ShadowDocument.from_mqtt_payload(
+        topic,
+        json.dumps(
+            {
+                "previous": {
+                    "state": {
+                        "desired": {"lightOn": True, "fanOn": True},
+                        "reported": {"lightOn": False, "fanOn": False},
+                    }
+                },
+                "current": {
+                    "state": {
+                        "desired": {"lightOn": True, "fanOn": True},
+                        "reported": {"lightOn": True, "fanOn": False},
+                    }
+                },
+            }
+        ),
+    )
+    assert doc_partial is not None
+    await coord.async_handle_cloud_push(doc_partial)
+    assert coord.data.state.light_on is True
+    assert coord.data.state.fan_on is True
+    assert fan_states == [False, True]
+
+    await coord.async_shutdown()
+
+
+async def test_local_control_resyncs_detached_coordinator_data() -> None:
+    hass = HomeAssistant()
+    hub = ModernFormsHub(hass, _make_hub_entry())
+    coord = _make_coordinator(hass, hub, client_id="MF_LOCAL1", host="192.168.1.50")
+
+    class FakeLocalClient:
+        def __init__(self, device: Device) -> None:
+            self._device = device
+
+        async def light(self, **kwargs: Any) -> None:
+            self._device.update_from_dict(state_data={"lightOn": bool(kwargs["on"])})
+
+        async def fan(self, **kwargs: Any) -> None:
+            self._device.update_from_dict(state_data={"fanOn": bool(kwargs["on"])})
+
+        async def away(self, *, away: bool) -> None:
+            self._device.update_from_dict(state_data={"awayModeEnabled": away})
+
+        async def adaptive_learning(self, *, adaptive_learning: bool) -> None:
+            self._device.update_from_dict(
+                state_data={"adaptiveLearning": adaptive_learning}
+            )
+
+    local_device = _make_device(client_id="MF_LOCAL1", fan_on=False)
+    coord.modern_forms = FakeLocalClient(local_device)  # type: ignore[assignment]
+    coord.data = local_device
+
+    # Cloud push copies coord.data, detaching it from modern_forms._device.
+    push_doc = ShadowDocument(
+        client_id="MF_LOCAL1",
+        topic="$aws/things/MF_LOCAL1/shadow/update/documents",
+        previous=None,
+        current=ShadowState(fan_speed=4),
+    )
+    await coord.async_handle_cloud_push(push_doc)
+    assert coord.data is not local_device
+
+    await coord.async_control_light(None, on=True)
+    assert coord.data is local_device
+    assert coord.data.state.light_on is True
+
+    await coord.async_shutdown()

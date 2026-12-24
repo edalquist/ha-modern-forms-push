@@ -39,7 +39,11 @@ from .const import (
     DEFAULT_RECONCILE_DEBOUNCE_SECONDS,
     DOMAIN,
 )
-from .shadow_merge import apply_shadow_to_device, shadow_to_device
+from .shadow_merge import (
+    apply_shadow_to_device,
+    extract_shadow_patch,
+    shadow_to_device,
+)
 
 if TYPE_CHECKING:
     from .hub import ModernFormsHub
@@ -217,7 +221,15 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
                 self.async_set_updated_data(new_dev)
             return
 
-        updated_device, changed = apply_shadow_to_device(self.data, doc.current)
+        patch = extract_shadow_patch(doc)
+        if patch is None:
+            _LOGGER.debug(
+                "Ignoring shadow document with no reported changes for %s",
+                self._client_id,
+            )
+            return
+
+        updated_device, changed = apply_shadow_to_device(self.data, patch)
         if not changed:
             return
 
@@ -250,8 +262,7 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
             patch = ShadowState.from_dict(desired, client_id=self._client_id)
             updated, changed = apply_shadow_to_device(self.data, patch)
             if changed:
-                self.data = updated
-                self.async_update_listeners()
+                self.async_set_updated_data(updated)
 
     def _sleep_shadow_payload(
         self, epoch_key: str, relative_key: str, sleep: int
@@ -262,6 +273,14 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         if sleep <= 0:
             return {epoch_key: 0}
         return {epoch_key: int(time.time()) + sleep}
+
+    def _sync_local_device_state(self) -> None:
+        """Re-sync coordinator.data to modern_forms._device after local commands."""
+        if self.modern_forms is None:
+            return
+        device = getattr(self.modern_forms, "_device", None)
+        if device is not None:
+            self.data = device
 
     async def async_control_fan(
         self,
@@ -289,6 +308,7 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
             if sleep is not None:
                 kwargs["sleep"] = sleep
             await self.modern_forms.fan(**kwargs)
+            self._sync_local_device_state()
             return
 
         if wind is not None or wind_speed is not None:
@@ -332,6 +352,7 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
                 await self.modern_forms.light(**kwargs)
             else:
                 await self.modern_forms.light_fixture(address, **kwargs)
+            self._sync_local_device_state()
             return
 
         if address is not None or color_temp_kelvin is not None:
@@ -353,6 +374,7 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         """Toggle Away mode over local LAN if available, else via shadow."""
         if self.modern_forms is not None:
             await self.modern_forms.away(away=away)
+            self._sync_local_device_state()
             return
         await self._async_apply_desired_shadow({"awayModeEnabled": away})
 
@@ -360,6 +382,7 @@ class ModernFormsDataUpdateCoordinator(DataUpdateCoordinator[ModernFormsDeviceSt
         """Toggle Adaptive Learning over local LAN if available, else via shadow."""
         if self.modern_forms is not None:
             await self.modern_forms.adaptive_learning(adaptive_learning=enabled)
+            self._sync_local_device_state()
             return
         await self._async_apply_desired_shadow({"adaptiveLearning": enabled})
 
